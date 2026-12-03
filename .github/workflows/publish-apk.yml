@@ -1,0 +1,135 @@
+name: Publish Prebuilt Android Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "apk-distribution/app-debug.apk"
+      - "apk-distribution/app-debug.apk.sha256"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-apk:
+    name: Validate and Publish Prebuilt APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate APK artifact presence and archive structure
+        id: validate_apk
+        run: |
+          APK_PATH="apk-distribution/app-debug.apk"
+          SHA_PATH="apk-distribution/app-debug.apk.sha256"
+
+          if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            echo "::error::Prebuilt APK missing or empty at $APK_PATH"
+            echo "failed_stage=APK existence and size check" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if [ ! -f "$SHA_PATH" ] || [ ! -s "$SHA_PATH" ]; then
+            echo "::error::Checksum file missing or empty at $SHA_PATH"
+            echo "failed_stage=SHA-256 checksum file check" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if ! unzip -tq "$APK_PATH"; then
+            echo "::error::APK archive integrity check failed (unzip -tq)"
+            echo "failed_stage=APK archive validation (unzip -tq)" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          APK_BYTES=$(stat -c%s "$APK_PATH")
+          APK_MB=$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.2f MB", b / 1048576 }')
+          echo "apk_bytes=$APK_BYTES" >> "$GITHUB_OUTPUT"
+          echo "apk_mb=$APK_MB" >> "$GITHUB_OUTPUT"
+
+      - name: Verify SHA-256 checksum
+        id: verify_checksum
+        working-directory: apk-distribution
+        run: |
+          if ! sha256sum -c app-debug.apk.sha256; then
+            echo "::error::SHA-256 checksum mismatch for apk-distribution/app-debug.apk"
+            echo "failed_stage=SHA-256 checksum verification" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          ACTUAL_SHA256=$(sha256sum app-debug.apk | awk '{print $1}')
+          echo "sha256=$ACTUAL_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release and upload APK
+        id: create_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          APK_BYTES="${{ steps.validate_apk.outputs.apk_bytes }}"
+          APK_MB="${{ steps.validate_apk.outputs.apk_mb }}"
+          SHA256="${{ steps.verify_checksum.outputs.sha256 }}"
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+
+          NOTES=$(cat <<EOF
+          Prebuilt Android Debug APK for **SnapThermal** (\`com.aistudio.snapthermal.kprtxm\`).
+
+          - **Tag**: \`${RELEASE_TAG}\`
+          - **APK Asset**: \`app-debug.apk\`
+          - **APK Size**: ${APK_MB} (${APK_BYTES} bytes)
+          - **SHA-256**: \`${SHA256}\`
+          - **Direct Download**: ${DIRECT_URL}
+
+          > Note: This is a debug build compiled in the Google AI Studio Android environment for testing on compatible Android devices.
+          EOF
+          )
+
+          RELEASE_URL=$(gh release create "$RELEASE_TAG" \
+            "apk-distribution/app-debug.apk" \
+            --title "SnapThermal Debug APK (${RELEASE_TAG})" \
+            --notes "$NOTES" \
+            --latest)
+
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "direct_url=$DIRECT_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Write success summary
+        if: success()
+        run: |
+          {
+            echo "## APK Release Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Publish Status** | SUCCESSFUL |"
+            echo "| **Application** | SnapThermal |"
+            echo "| **Application ID** | \`com.aistudio.snapthermal.kprtxm\` |"
+            echo "| **Release Tag** | \`${{ steps.create_release.outputs.release_tag }}\` |"
+            echo "| **APK Size** | ${{ steps.validate_apk.outputs.apk_mb }} (${{ steps.validate_apk.outputs.apk_bytes }} bytes) |"
+            echo "| **SHA-256** | \`${{ steps.verify_checksum.outputs.sha256 }}\` |"
+            echo "| **GitHub Release** | ${{ steps.create_release.outputs.release_url }} |"
+            echo "| **Direct Download** | ${{ steps.create_release.outputs.direct_url }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write failure summary
+        if: failure()
+        run: |
+          {
+            echo "## APK Release Summary"
+            echo ""
+            echo "- **Publish Status**: FAILED"
+            echo "- **Application**: SnapThermal (\`com.aistudio.snapthermal.kprtxm\`)"
+            echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- **Note**: Check the failing step logs above. No release was created."
+          } >> "$GITHUB_STEP_SUMMARY"
