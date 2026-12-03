@@ -1,0 +1,421 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.graphics.Bitmap
+import androidx.camera.core.ImageProxy
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.CaptureAspect
+import com.example.data.model.ConnectionType
+import com.example.data.model.DitheringMode
+import com.example.data.model.FlashMode
+import com.example.data.model.PaperWidth
+import com.example.data.model.PrintDensity
+import com.example.data.model.PrintJobState
+import com.example.data.model.PrinterConnectionState
+import com.example.data.model.PrinterDevice
+import com.example.data.model.PrinterSettings
+import com.example.data.preferences.PrinterSettingsRepository
+import com.example.data.printer.ThermalPrinterManager
+import com.example.domain.imaging.MonochromeRaster
+import com.example.domain.imaging.ThermalImageProcessor
+import com.example.domain.printer.EscPosEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class CameraUiState(
+  val flashMode: FlashMode = FlashMode.OFF,
+  val isFrontCamera: Boolean = false,
+  val aspect: CaptureAspect = CaptureAspect.RATIO_3_4,
+  val isCapturing: Boolean = false,
+  val captureError: String? = null,
+)
+
+data class PreviewUiState(
+  val previewBitmap: Bitmap? = null,
+  val brightness: Float = 0f,
+  val contrast: Float = 1.0f,
+  val includeTimestamp: Boolean = true,
+  val watermarkNote: String = "",
+  val isProcessing: Boolean = false,
+  val showQuickPrinterSheet: Boolean = false,
+)
+
+class SnapThermalViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val settingsRepository = PrinterSettingsRepository(application)
+  val printerManager = ThermalPrinterManager(application)
+
+  val settings: StateFlow<PrinterSettings> = settingsRepository.settingsFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = PrinterSettings(),
+  )
+
+  val connectionState: StateFlow<PrinterConnectionState> = printerManager.connectionState
+  val devices: StateFlow<List<PrinterDevice>> = printerManager.devices
+  val isScanning: StateFlow<Boolean> = printerManager.isScanning
+
+  private val _cameraState = MutableStateFlow(CameraUiState())
+  val cameraState: StateFlow<CameraUiState> = _cameraState.asStateFlow()
+
+  private val _previewState = MutableStateFlow(PreviewUiState())
+  val previewState: StateFlow<PreviewUiState> = _previewState.asStateFlow()
+
+  private val _printJobState = MutableStateFlow<PrintJobState>(PrintJobState.Idle)
+  val printJobState: StateFlow<PrintJobState> = _printJobState.asStateFlow()
+
+  // Strictly RAM-only ephemeral holders — never persisted to disk
+  private var sourceWorkingBitmap: Bitmap? = null
+  private var currentRaster: MonochromeRaster? = null
+  private var capturedTimestampMillis: Long = 0L
+  private var renderJob: Job? = null
+
+  init {
+    viewModelScope.launch {
+      settings.collect { currentSettings ->
+        printerManager.refreshDevices(currentSettings.connectionType)
+        // Re-render preview if paper width, dithering mode, or density changes while in preview
+        if (sourceWorkingBitmap != null) {
+          schedulePreviewRender()
+        }
+      }
+    }
+  }
+
+  fun cycleFlashMode() {
+    _cameraState.update { state ->
+      val next = when (state.flashMode) {
+        FlashMode.OFF -> FlashMode.AUTO
+        FlashMode.AUTO -> FlashMode.ON
+        FlashMode.ON -> FlashMode.OFF
+      }
+      state.copy(flashMode = next)
+    }
+  }
+
+  fun toggleCameraLens() {
+    _cameraState.update { it.copy(isFrontCamera = !it.isFrontCamera) }
+  }
+
+  fun toggleCaptureAspect() {
+    _cameraState.update { state ->
+      val next = if (state.aspect == CaptureAspect.RATIO_3_4) {
+        CaptureAspect.RATIO_1_1
+      } else {
+        CaptureAspect.RATIO_3_4
+      }
+      state.copy(aspect = next)
+    }
+  }
+
+  fun setCapturing(capturing: Boolean) {
+    _cameraState.update { it.copy(isCapturing = capturing, captureError = null) }
+  }
+
+  fun onCaptureFailed(message: String) {
+    _cameraState.update { it.copy(isCapturing = false, captureError = message) }
+  }
+
+  fun clearCaptureError() {
+    _cameraState.update { it.copy(captureError = null) }
+  }
+
+  fun togglePaperWidthQuick() {
+    viewModelScope.launch {
+      val next = if (settings.value.paperWidth == PaperWidth.MM_58) {
+        PaperWidth.MM_80
+      } else {
+        PaperWidth.MM_58
+      }
+      settingsRepository.updatePaperWidth(next)
+    }
+  }
+
+  fun onImageCaptured(
+    imageProxy: ImageProxy,
+    onReadyForPreview: () -> Unit,
+  ) {
+    val isFront = _cameraState.value.isFrontCamera
+    val aspect = _cameraState.value.aspect
+    val currentSettings = settings.value
+
+    viewModelScope.launch {
+      _previewState.update {
+        PreviewUiState(
+          isProcessing = true,
+          brightness = 0f,
+          contrast = 1.0f,
+          includeTimestamp = true,
+          watermarkNote = "",
+        )
+      }
+      _printJobState.value = PrintJobState.Idle
+
+      val decoded = withContext(Dispatchers.Default) {
+        ThermalImageProcessor.decodeNormalizedWorkingBitmap(
+          imageProxy = imageProxy,
+          isFrontCamera = isFront,
+          aspect = aspect,
+          maxWidth = PaperWidth.MM_80.dotWidth,
+        )
+      }
+
+      val previousSource = sourceWorkingBitmap
+      sourceWorkingBitmap = decoded
+      previousSource?.recycle()
+      capturedTimestampMillis = System.currentTimeMillis()
+
+      val processed = withContext(Dispatchers.Default) {
+        ThermalImageProcessor.processForThermalPrint(
+          sourceBitmap = decoded,
+          paperWidth = currentSettings.paperWidth,
+          ditheringMode = currentSettings.ditheringMode,
+          printDensity = currentSettings.printDensity,
+          brightness = 0f,
+          contrast = 1.0f,
+          includeTimestamp = true,
+          watermarkNote = "",
+          timestampMillis = capturedTimestampMillis,
+        )
+      }
+
+      currentRaster = processed.raster
+      _previewState.update {
+        it.copy(
+          previewBitmap = processed.previewBitmap,
+          isProcessing = false,
+        )
+      }
+      _cameraState.update { it.copy(isCapturing = false) }
+      onReadyForPreview()
+    }
+  }
+
+  fun updateBrightness(value: Float) {
+    _previewState.update { it.copy(brightness = value) }
+    schedulePreviewRender(debounceMs = 25L)
+  }
+
+  fun updateContrast(value: Float) {
+    _previewState.update { it.copy(contrast = value) }
+    schedulePreviewRender(debounceMs = 25L)
+  }
+
+  fun toggleTimestamp(enabled: Boolean) {
+    _previewState.update { it.copy(includeTimestamp = enabled) }
+    schedulePreviewRender()
+  }
+
+  fun updateWatermarkNote(note: String) {
+    _previewState.update { it.copy(watermarkNote = note.take(32)) }
+    schedulePreviewRender(debounceMs = 60L)
+  }
+
+  fun setDitheringMode(mode: DitheringMode) {
+    viewModelScope.launch {
+      settingsRepository.updateDitheringMode(mode)
+    }
+  }
+
+  private fun schedulePreviewRender(debounceMs: Long = 0L) {
+    val src = sourceWorkingBitmap ?: return
+    renderJob?.cancel()
+    renderJob = viewModelScope.launch {
+      if (debounceMs > 0L) delay(debounceMs)
+      val prevState = _previewState.value
+      val currentSettings = settings.value
+
+      val processed = withContext(Dispatchers.Default) {
+        ThermalImageProcessor.processForThermalPrint(
+          sourceBitmap = src,
+          paperWidth = currentSettings.paperWidth,
+          ditheringMode = currentSettings.ditheringMode,
+          printDensity = currentSettings.printDensity,
+          brightness = prevState.brightness,
+          contrast = prevState.contrast,
+          includeTimestamp = prevState.includeTimestamp,
+          watermarkNote = prevState.watermarkNote,
+          timestampMillis = capturedTimestampMillis,
+        )
+      }
+
+      val oldPreview = _previewState.value.previewBitmap
+      currentRaster = processed.raster
+      _previewState.update { it.copy(previewBitmap = processed.previewBitmap, isProcessing = false) }
+
+      if (oldPreview != null && oldPreview !== processed.previewBitmap) {
+        delay(120L)
+        if (!oldPreview.isRecycled) {
+          oldPreview.recycle()
+        }
+      }
+    }
+  }
+
+  fun clearPreviewMemory() {
+    renderJob?.cancel()
+    val oldPreview = _previewState.value.previewBitmap
+    val oldSource = sourceWorkingBitmap
+    sourceWorkingBitmap = null
+    currentRaster = null
+    _previewState.value = PreviewUiState()
+    _printJobState.value = PrintJobState.Idle
+
+    viewModelScope.launch {
+      delay(150L)
+      if (oldPreview != null && !oldPreview.isRecycled) {
+        oldPreview.recycle()
+      }
+      if (oldSource != null && !oldSource.isRecycled) {
+        oldSource.recycle()
+      }
+    }
+  }
+
+  fun dismissQuickPrinterSheet() {
+    _previewState.update { it.copy(showQuickPrinterSheet = false) }
+  }
+
+  fun openQuickPrinterSheet() {
+    printerManager.refreshDevices(settings.value.connectionType)
+    _previewState.update { it.copy(showQuickPrinterSheet = true) }
+  }
+
+  fun printCurrentPhoto() {
+    val raster = currentRaster ?: return
+    val currentSettings = settings.value
+    val connState = connectionState.value
+
+    if (connState !is PrinterConnectionState.Connected) {
+      printerManager.refreshDevices(currentSettings.connectionType)
+      _previewState.update { it.copy(showQuickPrinterSheet = true) }
+      return
+    }
+
+    viewModelScope.launch {
+      _printJobState.value = PrintJobState.Printing
+      val escPosBytes = withContext(Dispatchers.Default) {
+        EscPosEncoder.encodeRasterPrintJob(
+          raster = raster,
+          paperWidth = currentSettings.paperWidth,
+          feedLines = currentSettings.feedLines,
+          autoCut = currentSettings.autoCut,
+        )
+      }
+
+      val result = printerManager.sendEscPosBytes(escPosBytes)
+      result.fold(
+        onSuccess = { deviceName ->
+          _printJobState.value = PrintJobState.Success(deviceName)
+        },
+        onFailure = { err ->
+          _printJobState.value = PrintJobState.Error(
+            err.localizedMessage ?: "Gagal mengirim data cetak ke printer",
+          )
+        },
+      )
+    }
+  }
+
+  fun printTestPage() {
+    val currentSettings = settings.value
+    if (connectionState.value !is PrinterConnectionState.Connected) {
+      _printJobState.value = PrintJobState.Error("Hubungkan printer terlebih dahulu untuk Uji Cetak")
+      return
+    }
+
+    viewModelScope.launch {
+      _printJobState.value = PrintJobState.Printing
+      val escPosBytes = withContext(Dispatchers.Default) {
+        val raster = ThermalImageProcessor.buildTestPrintRaster(currentSettings)
+        EscPosEncoder.encodeRasterPrintJob(
+          raster = raster,
+          paperWidth = currentSettings.paperWidth,
+          feedLines = currentSettings.feedLines,
+          autoCut = currentSettings.autoCut,
+        )
+      }
+      val result = printerManager.sendEscPosBytes(escPosBytes)
+      result.fold(
+        onSuccess = { deviceName ->
+          _printJobState.value = PrintJobState.Success(deviceName)
+        },
+        onFailure = { err ->
+          _printJobState.value = PrintJobState.Error(
+            err.localizedMessage ?: "Uji cetak gagal",
+          )
+        },
+      )
+    }
+  }
+
+  fun resetPrintJobState() {
+    _printJobState.value = PrintJobState.Idle
+  }
+
+  // Settings actions
+  fun selectConnectionType(type: ConnectionType) {
+    viewModelScope.launch {
+      settingsRepository.updateConnectionType(type)
+      printerManager.refreshDevices(type)
+    }
+  }
+
+  fun scanPrinters() {
+    printerManager.startScan(settings.value.connectionType)
+  }
+
+  fun connectToDevice(device: PrinterDevice, printPhotoAfterConnect: Boolean = false) {
+    viewModelScope.launch {
+      settingsRepository.updateConnectionType(device.connectionType)
+      settingsRepository.updateSelectedPrinter(device.id, device.name)
+      val result = printerManager.connect(device)
+      if (result.isSuccess && printPhotoAfterConnect) {
+        _previewState.update { it.copy(showQuickPrinterSheet = false) }
+        printCurrentPhoto()
+      }
+    }
+  }
+
+  fun disconnectPrinter() {
+    viewModelScope.launch {
+      printerManager.disconnect()
+    }
+  }
+
+  fun setPaperWidth(paperWidth: PaperWidth) {
+    viewModelScope.launch { settingsRepository.updatePaperWidth(paperWidth) }
+  }
+
+  fun setPrintDensity(density: PrintDensity) {
+    viewModelScope.launch { settingsRepository.updatePrintDensity(density) }
+  }
+
+  fun setFeedLines(lines: Int) {
+    viewModelScope.launch { settingsRepository.updateFeedLines(lines) }
+  }
+
+  fun setAutoCut(enabled: Boolean) {
+    viewModelScope.launch { settingsRepository.updateAutoCut(enabled) }
+  }
+
+  override fun onCleared() {
+    renderJob?.cancel()
+    sourceWorkingBitmap?.recycle()
+    sourceWorkingBitmap = null
+    _previewState.value.previewBitmap?.recycle()
+    currentRaster = null
+    printerManager.release()
+    super.onCleared()
+  }
+}

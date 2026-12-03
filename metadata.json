@@ -1,0 +1,6 @@
+{
+  "name": "SnapThermal",
+  "description": "Kamera instan zero-storage dengan simulasi dithering termal dan cetak langsung ke printer ESC/POS Bluetooth & USB.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

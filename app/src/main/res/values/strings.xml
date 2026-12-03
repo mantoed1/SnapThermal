@@ -1,0 +1,70 @@
+<resources>
+    <string name="app_name">SnapThermal</string>
+
+    <!-- Navigation & General -->
+    <string name="cd_back">Kembali</string>
+    <string name="cd_close_retake">Batal dan Ulangi</string>
+    <string name="cd_settings">Pengaturan Printer</string>
+    <string name="cd_flash_mode">Mode Flash</string>
+    <string name="cd_switch_camera">Ganti Kamera</string>
+    <string name="cd_shutter">Ambil Foto</string>
+    <string name="cd_paper_toggle">Ubah Ukuran Kertas</string>
+    <string name="cd_thermal_preview">Pratinjau Cetak Termal</string>
+    <string name="cd_printer_status">Status Koneksi Printer</string>
+
+    <!-- Camera Screen -->
+    <string name="printer_disconnected">Printer Terputus</string>
+    <string name="printer_connecting">Menghubungkan %1$s…</string>
+    <string name="printer_connected">%1$s</string>
+    <string name="camera_permission_title">Akses Kamera Diperlukan</string>
+    <string name="camera_permission_desc">SnapThermal memproses foto langsung di RAM tanpa menyimpannya ke galeri atau penyimpanan internal.</string>
+    <string name="grant_camera_permission">Izinkan Kamera</string>
+    <string name="zero_storage_badge">ZERO-STORAGE • RAM ONLY</string>
+    <string name="flash_off">Off</string>
+    <string name="flash_auto">Auto</string>
+    <string name="flash_on">On</string>
+
+    <!-- Preview Screen -->
+    <string name="retake">Ulangi</string>
+    <string name="print_now">CETAK SEKARANG</string>
+    <string name="printing_progress">Mengirim ke Printer…</string>
+    <string name="reprint">Cetak Ulang</string>
+    <string name="done_clear">Selesai</string>
+    <string name="print_success_title">Struk Foto Tercetak</string>
+    <string name="print_success_desc">Foto siap disobek. Tekan Selesai untuk menghapus cache RAM dan kembali ke kamera.</string>
+    <string name="brightness_label">Kecerahan</string>
+    <string name="contrast_label">Kontras</string>
+    <string name="timestamp_toggle">Cetak Tanggal &amp; Waktu</string>
+    <string name="watermark_hint">Catatan singkat (maks. 32 karakter)</string>
+    <string name="dither_floyd">Foto (Floyd-Steinberg)</string>
+    <string name="dither_threshold">Teks (Threshold)</string>
+    <string name="select_printer_title">Pilih Printer Termal</string>
+    <string name="select_printer_subtitle">Printer belum terhubung. Pilih perangkat Bluetooth atau USB untuk langsung mencetak.</string>
+    <string name="open_full_settings">Buka Pengaturan Lengkap</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Pengaturan Printer</string>
+    <string name="section_connection">Koneksi Perangkat</string>
+    <string name="conn_bluetooth">Bluetooth</string>
+    <string name="conn_usb">USB OTG</string>
+    <string name="scan_printers">Cari Printer</string>
+    <string name="scanning_printers">Memindai…</string>
+    <string name="no_printers_found">Belum ada printer terdeteksi. Pastikan printer menyala dan sudah dipasangkan (pair) atau terhubung via USB OTG.</string>
+    <string name="bt_permission_needed">Izin Bluetooth diperlukan untuk memindai dan terhubung ke printer termal.</string>
+    <string name="grant_bt_permission">Izinkan Bluetooth</string>
+    <string name="section_paper">Ukuran Kertas</string>
+    <string name="paper_58_title">58mm (Standar Mini)</string>
+    <string name="paper_58_desc">Area cetak 48mm • 384 dots (203 DPI)</string>
+    <string name="paper_80_title">80mm (Standar Kasir)</string>
+    <string name="paper_80_desc">Area cetak 72mm • 576 dots (203 DPI)</string>
+    <string name="section_calibration">Kalibrasi Cetak</string>
+    <string name="dithering_mode_label">Mode Dithering</string>
+    <string name="density_label">Tingkat Kepekatan (Density)</string>
+    <string name="density_light">Ringan</string>
+    <string name="density_medium">Normal</string>
+    <string name="density_dark">Pekat</string>
+    <string name="feed_lines_label">Kertas Tambahan (Feed): %1$d baris</string>
+    <string name="auto_cut_label">Auto-Cut Otomatis (Khusus 80mm)</string>
+    <string name="auto_cut_disabled_hint">Hanya aktif pada ukuran kertas 80mm</string>
+    <string name="test_print">Uji Cetak (Test Print)</string>
+</resources>
