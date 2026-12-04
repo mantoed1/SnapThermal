@@ -89,6 +89,9 @@ class MainActivity : ComponentActivity() {
               onTimestampToggle = viewModel::toggleTimestamp,
               onWatermarkChange = viewModel::updateWatermarkNote,
               onDitheringModeChange = viewModel::setDitheringMode,
+              onSaveToGallery = viewModel::savePreviewToGallery,
+              onSaveToDocumentUri = viewModel::savePreviewToDocumentUri,
+              onClearGalleryMessage = viewModel::clearGalleryMessage,
               onPrintNow = viewModel::printCurrentPhoto,
               onReprint = viewModel::printCurrentPhoto,
               onDoneAndClear = {

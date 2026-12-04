@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.camera.core.ImageProxy
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +18,7 @@ import com.example.data.model.PrinterDevice
 import com.example.data.model.PrinterSettings
 import com.example.data.preferences.PrinterSettingsRepository
 import com.example.data.printer.ThermalPrinterManager
+import com.example.domain.imaging.GallerySaver
 import com.example.domain.imaging.MonochromeRaster
 import com.example.domain.imaging.ThermalImageProcessor
 import com.example.domain.printer.EscPosEncoder
@@ -47,6 +49,9 @@ data class PreviewUiState(
   val includeTimestamp: Boolean = true,
   val watermarkNote: String = "",
   val isProcessing: Boolean = false,
+  val isSavingToGallery: Boolean = false,
+  val savedToGallery: Boolean = false,
+  val galleryMessage: String? = null,
   val showQuickPrinterSheet: Boolean = false,
 )
 
@@ -251,7 +256,13 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
 
       val oldPreview = _previewState.value.previewBitmap
       currentRaster = processed.raster
-      _previewState.update { it.copy(previewBitmap = processed.previewBitmap, isProcessing = false) }
+      _previewState.update {
+        it.copy(
+          previewBitmap = processed.previewBitmap,
+          isProcessing = false,
+          savedToGallery = false,
+        )
+      }
 
       if (oldPreview != null && oldPreview !== processed.previewBitmap) {
         delay(120L)
@@ -289,6 +300,72 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
   fun openQuickPrinterSheet() {
     printerManager.refreshDevices(settings.value.connectionType)
     _previewState.update { it.copy(showQuickPrinterSheet = true) }
+  }
+
+  fun savePreviewToGallery() {
+    val bmp = _previewState.value.previewBitmap ?: return
+    if (bmp.isRecycled || _previewState.value.isSavingToGallery) return
+
+    viewModelScope.launch {
+      _previewState.update { it.copy(isSavingToGallery = true, galleryMessage = null) }
+      val result = withContext(Dispatchers.IO) {
+        GallerySaver.saveToMediaStoreGallery(getApplication(), bmp)
+      }
+      result.fold(
+        onSuccess = {
+          _previewState.update {
+            it.copy(
+              isSavingToGallery = false,
+              savedToGallery = true,
+              galleryMessage = "Foto tersimpan ke Galeri (Pictures/SnapThermal)",
+            )
+          }
+        },
+        onFailure = { err ->
+          _previewState.update {
+            it.copy(
+              isSavingToGallery = false,
+              galleryMessage = err.localizedMessage ?: "Gagal menyimpan foto ke Galeri",
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun savePreviewToDocumentUri(uri: Uri) {
+    val bmp = _previewState.value.previewBitmap ?: return
+    if (bmp.isRecycled || _previewState.value.isSavingToGallery) return
+
+    viewModelScope.launch {
+      _previewState.update { it.copy(isSavingToGallery = true, galleryMessage = null) }
+      val result = withContext(Dispatchers.IO) {
+        GallerySaver.saveToDocumentUri(getApplication(), uri, bmp)
+      }
+      result.fold(
+        onSuccess = {
+          _previewState.update {
+            it.copy(
+              isSavingToGallery = false,
+              savedToGallery = true,
+              galleryMessage = "Foto tersimpan ke Galeri",
+            )
+          }
+        },
+        onFailure = { err ->
+          _previewState.update {
+            it.copy(
+              isSavingToGallery = false,
+              galleryMessage = err.localizedMessage ?: "Gagal menyimpan foto ke Galeri",
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun clearGalleryMessage() {
+    _previewState.update { it.copy(galleryMessage = null) }
   }
 
   fun printCurrentPhoto() {

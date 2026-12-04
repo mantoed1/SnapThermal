@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,9 +28,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -47,6 +53,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -54,6 +62,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +83,7 @@ import com.example.data.model.PrintJobState
 import com.example.data.model.PrinterConnectionState
 import com.example.data.model.PrinterDevice
 import com.example.data.model.PrinterSettings
+import com.example.domain.imaging.GallerySaver
 import com.example.ui.components.PrinterDeviceRow
 import com.example.ui.components.PrinterStatusPill
 import com.example.ui.components.ThermalPaperSerratedEdge
@@ -102,6 +113,9 @@ fun PreviewScreen(
   onTimestampToggle: (Boolean) -> Unit,
   onWatermarkChange: (String) -> Unit,
   onDitheringModeChange: (DitheringMode) -> Unit,
+  onSaveToGallery: () -> Unit,
+  onSaveToDocumentUri: (Uri) -> Unit,
+  onClearGalleryMessage: () -> Unit,
   onPrintNow: () -> Unit,
   onReprint: () -> Unit,
   onDoneAndClear: () -> Unit,
@@ -112,6 +126,31 @@ fun PreviewScreen(
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onRetake)
+
+  val snackbarHostState = remember { SnackbarHostState() }
+  val createDocumentLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("image/png"),
+  ) { uri ->
+    if (uri != null) {
+      onSaveToDocumentUri(uri)
+    }
+  }
+
+  LaunchedEffect(previewState.galleryMessage) {
+    val msg = previewState.galleryMessage
+    if (msg != null) {
+      snackbarHostState.showSnackbar(msg)
+      onClearGalleryMessage()
+    }
+  }
+
+  val triggerSaveToGallery = {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      onSaveToGallery()
+    } else {
+      createDocumentLauncher.launch(GallerySaver.defaultFileName())
+    }
+  }
 
   Box(
     modifier = modifier
@@ -425,46 +464,114 @@ fun PreviewScreen(
         }
       }
 
-      // Bottom Primary Print CTA
+      // Bottom Action Row: Save to Gallery + Primary Print CTA
       val isPrinting = printJobState is PrintJobState.Printing
-      Button(
-        onClick = onPrintNow,
-        enabled = !isPrinting && previewState.previewBitmap != null,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = ThermalOrange,
-          contentColor = Color.White,
-        ),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(58.dp)
-          .testTag("print_now_button"),
+      val hasPreview = previewState.previewBitmap != null
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        if (isPrinting) {
-          CircularProgressIndicator(
-            color = Color.White,
-            strokeWidth = 2.5.dp,
-            modifier = Modifier.size(22.dp),
-          )
-          Spacer(modifier = Modifier.width(12.dp))
-          Text(
-            text = stringResource(R.string.printing_progress),
-            style = MaterialTheme.typography.labelLarge,
-          )
-        } else {
-          Icon(
-            imageVector = Icons.Rounded.Print,
-            contentDescription = null,
-            modifier = Modifier.size(22.dp),
-          )
-          Spacer(modifier = Modifier.width(10.dp))
-          Text(
-            text = stringResource(R.string.print_now),
-            style = MaterialTheme.typography.labelLarge,
-          )
+        OutlinedButton(
+          onClick = triggerSaveToGallery,
+          enabled = hasPreview && !previewState.isSavingToGallery && !isPrinting,
+          shape = RoundedCornerShape(16.dp),
+          border = androidx.compose.foundation.BorderStroke(
+            1.5.dp,
+            if (previewState.savedToGallery) StatusConnected else CharcoalBorder,
+          ),
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (previewState.savedToGallery) {
+              StatusConnected.copy(alpha = 0.14f)
+            } else {
+              CharcoalElevated
+            },
+            contentColor = if (previewState.savedToGallery) {
+              StatusConnected
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
+          ),
+          modifier = Modifier
+            .weight(0.38f)
+            .height(58.dp)
+            .testTag("save_gallery_button"),
+        ) {
+          if (previewState.isSavingToGallery) {
+            CircularProgressIndicator(
+              color = ThermalOrange,
+              strokeWidth = 2.dp,
+              modifier = Modifier.size(18.dp),
+            )
+          } else {
+            Icon(
+              imageVector = if (previewState.savedToGallery) {
+                Icons.Rounded.Check
+              } else {
+                Icons.Rounded.Download
+              },
+              contentDescription = stringResource(R.string.cd_save_gallery),
+              modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = stringResource(
+                if (previewState.savedToGallery) R.string.saved_to_gallery else R.string.save_to_gallery,
+              ),
+              style = MaterialTheme.typography.labelLarge,
+              maxLines = 1,
+            )
+          }
+        }
+
+        Button(
+          onClick = onPrintNow,
+          enabled = !isPrinting && hasPreview,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = ThermalOrange,
+            contentColor = Color.White,
+          ),
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier
+            .weight(0.62f)
+            .height(58.dp)
+            .testTag("print_now_button"),
+        ) {
+          if (isPrinting) {
+            CircularProgressIndicator(
+              color = Color.White,
+              strokeWidth = 2.5.dp,
+              modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+              text = stringResource(R.string.printing_progress),
+              style = MaterialTheme.typography.labelLarge,
+              maxLines = 1,
+            )
+          } else {
+            Icon(
+              imageVector = Icons.Rounded.Print,
+              contentDescription = null,
+              modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = stringResource(R.string.print_now),
+              style = MaterialTheme.typography.labelLarge,
+              maxLines = 1,
+            )
+          }
         }
       }
     }
+
+    SnackbarHost(
+      hostState = snackbarHostState,
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(bottom = 82.dp, start = 16.dp, end = 16.dp),
+    )
 
     // Quick Printer Picker Sheet when user clicks Print while disconnected
     if (previewState.showQuickPrinterSheet) {

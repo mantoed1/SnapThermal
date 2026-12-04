@@ -26,6 +26,12 @@
 
     <!-- Preview Screen -->
     <string name="retake">Ulangi</string>
+    <string name="save_to_gallery">Simpan</string>
+    <string name="saving_to_gallery">Menyimpan…</string>
+    <string name="saved_to_gallery">Tersimpan</string>
+    <string name="saved_to_gallery_msg">Foto tersimpan ke Galeri (Pictures/SnapThermal)</string>
+    <string name="save_failed_msg">Gagal menyimpan foto ke Galeri</string>
+    <string name="cd_save_gallery">Simpan foto ke Galeri HP</string>
     <string name="print_now">CETAK SEKARANG</string>
     <string name="printing_progress">Mengirim ke Printer…</string>
     <string name="reprint">Cetak Ulang</string>
