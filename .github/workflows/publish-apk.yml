@@ -38,16 +38,111 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install required Android SDK components
+      - name: Set up Android SDK & install components
         run: |
-          set +o pipefail
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          set -o pipefail
-          sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
-          sdkmanager --install "platforms;android-36.1" || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ] || [ ! -w "$SDK_ROOT" ]; then
+            SDK_ROOT="${RUNNER_TEMP}/android-sdk"
+            mkdir -p "$SDK_ROOT"
+          fi
+
+          find_sdkmanager() {
+            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+              echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+              return 0
+            fi
+            local found
+            found=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name "sdkmanager" -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$found" ]; then
+              echo "$found"
+              return 0
+            fi
+            if command -v sdkmanager >/dev/null 2>&1; then
+              command -v sdkmanager
+              return 0
+            fi
+            return 1
+          }
+
+          SDKMANAGER=$(find_sdkmanager || true)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager tidak ditemukan di runner; mengunduh Android command-line tools resmi..."
+            TOOLS_ZIP="${RUNNER_TEMP}/cmdline-tools.zip"
+            TMP_EXTRACT="${RUNNER_TEMP}/cmdline-tools-extract"
+            rm -rf "$TOOLS_ZIP" "$TMP_EXTRACT"
+
+            DYNAMIC_URL=$(curl -fsSL "https://developer.android.com/studio" 2>/dev/null \
+              | grep -oE 'https://dl\.google\.com/android/repository/commandlinetools-linux-[0-9]+_latest\.zip' \
+              | head -n 1 || true)
+
+            DOWNLOADED=false
+            for url in \
+              "$DYNAMIC_URL" \
+              "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip" \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"; do
+              [ -z "$url" ] && continue
+              echo "Mencoba unduh: $url"
+              if curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$TOOLS_ZIP"; then
+                DOWNLOADED=true
+                break
+              fi
+            done
+
+            if [ "$DOWNLOADED" != "true" ]; then
+              echo "::error::Gagal mengunduh Android command-line tools."
+              exit 1
+            fi
+
+            mkdir -p "$TMP_EXTRACT" "$SDK_ROOT/cmdline-tools"
+            unzip -q "$TOOLS_ZIP" -d "$TMP_EXTRACT"
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv "$TMP_EXTRACT/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            chmod +x "$SDK_ROOT/cmdline-tools/latest/bin/"*
+            rm -rf "$TOOLS_ZIP" "$TMP_EXTRACT"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "Using ANDROID_HOME=$SDK_ROOT"
+          echo "Using sdkmanager=$SDKMANAGER"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          accept_licenses() {
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+            set -o pipefail
+          }
+
+          accept_licenses
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "build-tools;36.0.0" \
+            "platforms;android-36" || echo "::warning::Sebagian paket dasar gagal dipasang via sdkmanager; Gradle akan mencoba mengunduh otomatis."
+
+          if [ ! -d "$SDK_ROOT/platforms/android-36.1" ]; then
+            if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36.1"; then
+              echo "Mencoba perbarui cmdline-tools;latest lalu pasang ulang platforms;android-36.1..."
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "cmdline-tools;latest" || true
+              NEW_SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name "sdkmanager" -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)
+              if [ -n "$NEW_SDKMANAGER" ]; then
+                SDKMANAGER="$NEW_SDKMANAGER"
+              fi
+              accept_licenses
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36.1" || echo "::warning::platforms;android-36.1 belum terpasang via sdkmanager; Gradle akan mencoba mengunduh otomatis."
+            fi
+          fi
+
+          accept_licenses
+
+          echo "Installed platforms:"
+          ls -1 "$SDK_ROOT/platforms" 2>/dev/null || true
+          echo "Installed build-tools:"
+          ls -1 "$SDK_ROOT/build-tools" 2>/dev/null || true
 
       - name: Set up Gradle 9.3.1 & build cache
         uses: gradle/actions/setup-gradle@v4
@@ -90,12 +185,16 @@ jobs:
 
       - name: Run unit tests (optional via manual trigger)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
+        env:
+          GRADLE_CMD: ${{ steps.prepare.outputs.gradle_cmd }}
         run: |
-          ${{ steps.prepare.outputs.gradle_cmd }} :app:testDebugUnitTest --no-daemon --stacktrace
+          "$GRADLE_CMD" :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug APK
+        env:
+          GRADLE_CMD: ${{ steps.prepare.outputs.gradle_cmd }}
         run: |
-          ${{ steps.prepare.outputs.gradle_cmd }} :app:assembleDebug --no-daemon --stacktrace
+          "$GRADLE_CMD" :app:assembleDebug --no-daemon --stacktrace
 
       - name: Prepare Release Keystore
         id: release_signing
@@ -129,14 +228,17 @@ jobs:
 
       - name: Build Release APK
         env:
+          GRADLE_CMD: ${{ steps.prepare.outputs.gradle_cmd }}
           KEYSTORE_PATH: ${{ steps.release_signing.outputs.keystore_path }}
           STORE_PASSWORD: ${{ steps.release_signing.outputs.mode == 'official' && secrets.STORE_PASSWORD || env.TEMP_SIGN_PASS }}
           KEY_PASSWORD: ${{ steps.release_signing.outputs.mode == 'official' && secrets.KEY_PASSWORD || env.TEMP_SIGN_PASS }}
         run: |
-          ${{ steps.prepare.outputs.gradle_cmd }} :app:assembleRelease --no-daemon --stacktrace
+          "$GRADLE_CMD" :app:assembleRelease --no-daemon --stacktrace
 
       - name: Verify APKs & generate SHA-256 checksums
         id: verify
+        env:
+          RELEASE_MODE: ${{ steps.release_signing.outputs.mode }}
         run: |
           OUT_DIR="${RUNNER_TEMP}/release-assets"
           rm -rf "$OUT_DIR"
@@ -154,7 +256,6 @@ jobs:
             exit 1
           fi
 
-          RELEASE_MODE="${{ steps.release_signing.outputs.mode }}"
           if [ "$RELEASE_MODE" = "official" ]; then
             RELEASE_NAME="app-release.apk"
           else
