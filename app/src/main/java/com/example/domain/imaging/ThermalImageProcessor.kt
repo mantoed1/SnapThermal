@@ -1,19 +1,25 @@
 package com.example.domain.imaging
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.ImageFormat
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
 import androidx.camera.core.ImageProxy
 import com.example.data.model.CaptureAspect
 import com.example.data.model.DitheringMode
 import com.example.data.model.PaperWidth
 import com.example.data.model.PrintDensity
 import com.example.data.model.PrinterSettings
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,24 +38,44 @@ data class ThermalProcessedResult(
   val raster: MonochromeRaster,
 )
 
+data class DecodedCaptureResult(
+  val workingBitmap: Bitmap,
+  val originalJpegBytes: ByteArray? = null,
+  val originalFallbackBitmap: Bitmap? = null,
+  val rotationDegrees: Int = 0,
+)
+
 object ThermalImageProcessor {
 
   /**
    * Decodes an in-memory [ImageProxy] without writing anything to disk or MediaStore,
    * normalizes rotation & front-camera mirroring, crops to [aspect], and downscales to
    * at most [maxWidth] pixels wide to guarantee minimal RAM footprint.
+   *
+   * When [captureOriginal] is true, also returns the untouched color JPEG bytes (or fallback
+   * color bitmap when the frame is not JPEG) along with [rotationDegrees] so the caller can
+   * save the full-color original photo independently of the black-and-white thermal pipeline.
    */
-  fun decodeNormalizedWorkingBitmap(
+  fun extractAndDecodeCapture(
     imageProxy: ImageProxy,
     isFrontCamera: Boolean,
     aspect: CaptureAspect,
+    captureOriginal: Boolean,
     maxWidth: Int = PaperWidth.MM_80.dotWidth,
-  ): Bitmap {
+  ): DecodedCaptureResult {
+    val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+    var capturedJpegBytes: ByteArray? = null
+    var capturedFallbackBitmap: Bitmap? = null
+
     val rawBitmap = try {
       if (imageProxy.format == ImageFormat.JPEG && imageProxy.planes.isNotEmpty()) {
         val buffer = imageProxy.planes[0].buffer
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
+
+        if (captureOriginal) {
+          capturedJpegBytes = bytes
+        }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -66,13 +92,17 @@ object ThermalImageProcessor {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
           ?: imageProxy.toBitmap()
       } else {
-        imageProxy.toBitmap()
+        val bmp = imageProxy.toBitmap()
+        if (captureOriginal) {
+          capturedFallbackBitmap = bmp.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        bmp
       }
     } finally {
       imageProxy.close()
     }
 
-    val rotation = imageProxy.imageInfo.rotationDegrees.toFloat()
+    val rotation = rotationDegrees.toFloat()
     val rotated = if (rotation != 0f || isFrontCamera) {
       val matrix = Matrix().apply {
         if (rotation != 0f) postRotate(rotation)
@@ -102,7 +132,7 @@ object ThermalImageProcessor {
     }
 
     // Scale down proportionally to working resolution (max 576px wide)
-    return if (cropped.width != maxWidth) {
+    val workingBitmap = if (cropped.width != maxWidth) {
       val targetHeight = max(1, (cropped.height * (maxWidth.toFloat() / cropped.width)).roundToInt())
       val scaled = Bitmap.createScaledBitmap(cropped, maxWidth, targetHeight, true)
       if (scaled !== cropped) {
@@ -112,6 +142,189 @@ object ThermalImageProcessor {
     } else {
       cropped
     }
+
+    return DecodedCaptureResult(
+      workingBitmap = workingBitmap,
+      originalJpegBytes = capturedJpegBytes,
+      originalFallbackBitmap = capturedFallbackBitmap,
+      rotationDegrees = rotationDegrees,
+    )
+  }
+
+  fun decodeNormalizedWorkingBitmap(
+    imageProxy: ImageProxy,
+    isFrontCamera: Boolean,
+    aspect: CaptureAspect,
+    maxWidth: Int = PaperWidth.MM_80.dotWidth,
+  ): Bitmap = extractAndDecodeCapture(
+    imageProxy = imageProxy,
+    isFrontCamera = isFrontCamera,
+    aspect = aspect,
+    captureOriginal = false,
+    maxWidth = maxWidth,
+  ).workingBitmap
+
+  /**
+   * Decodes a user-selected gallery photo [uri] completely in memory (no temp file copies),
+   * respecting EXIF orientation, flattening transparent PNG/WebP pixels onto white paper,
+   * and scaling proportionally to fit [maxWidth] x [maxHeight] for thermal printing.
+   */
+  fun decodeWorkingBitmapFromUri(
+    context: Context,
+    uri: Uri,
+    maxWidth: Int = PaperWidth.MM_80.dotWidth,
+    maxHeight: Int = 2400,
+  ): Bitmap {
+    val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      runCatching {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+          decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+          decoder.isMutableRequired = false
+          val srcW = info.size.width.coerceAtLeast(1)
+          val srcH = info.size.height.coerceAtLeast(1)
+          val (targetW, targetH) = computeProportionalSize(srcW, srcH, maxWidth, maxHeight)
+          decoder.setTargetSize(targetW, targetH)
+        }
+      }.getOrElse {
+        decodeUriLegacy(context, uri, maxWidth, maxHeight)
+      }
+    } else {
+      decodeUriLegacy(context, uri, maxWidth, maxHeight)
+    }
+
+    val (finalW, finalH) = computeProportionalSize(
+      srcWidth = decoded.width.coerceAtLeast(1),
+      srcHeight = decoded.height.coerceAtLeast(1),
+      maxWidth = maxWidth,
+      maxHeight = maxHeight,
+    )
+
+    val resized = if (decoded.width != finalW || decoded.height != finalH) {
+      val scaled = Bitmap.createScaledBitmap(decoded, finalW, finalH, true)
+      if (scaled !== decoded) {
+        decoded.recycle()
+      }
+      scaled
+    } else {
+      decoded
+    }
+
+    // Flatten transparency onto solid white so transparent PNG logos print cleanly on white paper
+    return if (resized.hasAlpha() || resized.config != Bitmap.Config.ARGB_8888) {
+      val flattened = Bitmap.createBitmap(resized.width, resized.height, Bitmap.Config.ARGB_8888)
+      val canvas = Canvas(flattened)
+      canvas.drawColor(Color.WHITE)
+      canvas.drawBitmap(resized, 0f, 0f, null)
+      resized.recycle()
+      flattened
+    } else {
+      resized
+    }
+  }
+
+  private fun decodeUriLegacy(
+    context: Context,
+    uri: Uri,
+    maxWidth: Int,
+    maxHeight: Int,
+  ): Bitmap {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { stream ->
+      BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: throw IOException("Gagal membuka gambar dari galeri")
+
+    val sampleSize = calculateInSampleSize(
+      rawWidth = bounds.outWidth.coerceAtLeast(1),
+      rawHeight = bounds.outHeight.coerceAtLeast(1),
+      targetMinEdge = maxWidth * 2,
+    )
+
+    val decodeOpts = BitmapFactory.Options().apply {
+      inSampleSize = sampleSize
+      inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val raw = resolver.openInputStream(uri)?.use { stream ->
+      BitmapFactory.decodeStream(stream, null, decodeOpts)
+    } ?: throw IOException("Format gambar tidak didukung")
+
+    val exifOrientation = try {
+      resolver.openInputStream(uri)?.use { stream ->
+        ExifInterface(stream).getAttributeInt(
+          ExifInterface.TAG_ORIENTATION,
+          ExifInterface.ORIENTATION_NORMAL,
+        )
+      } ?: ExifInterface.ORIENTATION_NORMAL
+    } catch (_: Exception) {
+      ExifInterface.ORIENTATION_NORMAL
+    }
+
+    val matrix = exifOrientationMatrix(exifOrientation)
+    val oriented = if (matrix != null) {
+      val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+      if (transformed !== raw) {
+        raw.recycle()
+      }
+      transformed
+    } else {
+      raw
+    }
+
+    val (targetW, targetH) = computeProportionalSize(
+      srcWidth = oriented.width.coerceAtLeast(1),
+      srcHeight = oriented.height.coerceAtLeast(1),
+      maxWidth = maxWidth,
+      maxHeight = maxHeight,
+    )
+    return if (oriented.width != targetW || oriented.height != targetH) {
+      val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+      if (scaled !== oriented) {
+        oriented.recycle()
+      }
+      scaled
+    } else {
+      oriented
+    }
+  }
+
+  private fun computeProportionalSize(
+    srcWidth: Int,
+    srcHeight: Int,
+    maxWidth: Int,
+    maxHeight: Int,
+  ): Pair<Int, Int> {
+    var targetW = maxWidth
+    var targetH = max(1, (srcHeight * (targetW.toFloat() / srcWidth)).roundToInt())
+    if (targetH > maxHeight) {
+      targetH = maxHeight
+      targetW = max(1, (srcWidth * (targetH.toFloat() / srcHeight)).roundToInt())
+    }
+    return targetW to targetH
+  }
+
+  private fun exifOrientationMatrix(orientation: Int): Matrix? {
+    val matrix = Matrix()
+    when (orientation) {
+      ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+      ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+      ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+        matrix.setRotate(180f)
+        matrix.postScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_TRANSPOSE -> {
+        matrix.setRotate(90f)
+        matrix.postScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+      ExifInterface.ORIENTATION_TRANSVERSE -> {
+        matrix.setRotate(-90f)
+        matrix.postScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+      else -> return null
+    }
+    return matrix
   }
 
   /**

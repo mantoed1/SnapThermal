@@ -8,9 +8,11 @@
     <string name="cd_flash_mode">Mode Flash</string>
     <string name="cd_switch_camera">Ganti Kamera</string>
     <string name="cd_shutter">Ambil Foto</string>
+    <string name="cd_pick_gallery">Pilih Foto dari Galeri</string>
     <string name="cd_paper_toggle">Ubah Ukuran Kertas</string>
     <string name="cd_thermal_preview">Pratinjau Cetak Termal</string>
     <string name="cd_printer_status">Status Koneksi Printer</string>
+    <string name="gallery_pick_error">Gagal membuka foto dari galeri</string>
 
     <!-- Camera Screen -->
     <string name="printer_disconnected">Printer Terputus</string>
@@ -20,6 +22,14 @@
     <string name="camera_permission_desc">SnapThermal memproses foto langsung di RAM tanpa menyimpannya ke galeri atau penyimpanan internal.</string>
     <string name="grant_camera_permission">Izinkan Kamera</string>
     <string name="zero_storage_badge">ZERO-STORAGE • RAM ONLY</string>
+    <string name="auto_save_active_badge">AUTO SIMPAN • FOTO ASLI (WARNA)</string>
+    <string name="auto_save_toggle_label">Simpan Asli</string>
+    <string name="cd_auto_save_toggle">Simpan otomatis foto asli berwarna ke galeri HP</string>
+    <string name="auto_save_state_on">Aktif</string>
+    <string name="auto_save_state_off">Nonaktif</string>
+    <string name="auto_saved_original_msg">Foto asli tersimpan ke Galeri (Pictures/SnapThermal)</string>
+    <string name="auto_save_original_failed_msg">Gagal menyimpan otomatis foto asli ke Galeri</string>
+    <string name="auto_save_api_unsupported_msg">Simpan otomatis memerlukan Android 10 ke atas</string>
     <string name="flash_off">Off</string>
     <string name="flash_auto">Auto</string>
     <string name="flash_on">On</string>

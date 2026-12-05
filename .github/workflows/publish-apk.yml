@@ -1,135 +1,286 @@
-name: Publish Prebuilt Android Debug APK
+name: Build & Release Android APK (Debug & Release)
 
 on:
   push:
     branches:
       - main
       - master
-    paths:
-      - "apk-distribution/app-debug.apk"
-      - "apk-distribution/app-debug.apk.sha256"
   workflow_dispatch:
+    inputs:
+      run_unit_tests:
+        description: "Jalankan unit test sebelum build APK"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 concurrency:
-  group: publish-apk-${{ github.ref }}
-  cancel-in-progress: false
+  group: android-apk-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  publish-apk:
-    name: Validate and Publish Prebuilt APK
+  build-and-release:
+    name: Build Debug & Release APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
-      - name: Checkout repository
+      - name: Checkout latest repository code
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Validate APK artifact presence and archive structure
-        id: validate_apk
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK components
         run: |
-          APK_PATH="apk-distribution/app-debug.apk"
-          SHA_PATH="apk-distribution/app-debug.apk.sha256"
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+          sdkmanager --install "platforms;android-36.1" || true
 
-          if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
-            echo "::error::Prebuilt APK missing or empty at $APK_PATH"
-            echo "failed_stage=APK existence and size check" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
+      - name: Set up Gradle 9.3.1 & build cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-          if [ ! -f "$SHA_PATH" ] || [ ! -s "$SHA_PATH" ]; then
-            echo "::error::Checksum file missing or empty at $SHA_PATH"
-            echo "failed_stage=SHA-256 checksum file check" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-
-          if ! unzip -tq "$APK_PATH"; then
-            echo "::error::APK archive integrity check failed (unzip -tq)"
-            echo "failed_stage=APK archive validation (unzip -tq)" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-
-          APK_BYTES=$(stat -c%s "$APK_PATH")
-          APK_MB=$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.2f MB", b / 1048576 }')
-          echo "apk_bytes=$APK_BYTES" >> "$GITHUB_OUTPUT"
-          echo "apk_mb=$APK_MB" >> "$GITHUB_OUTPUT"
-
-      - name: Verify SHA-256 checksum
-        id: verify_checksum
-        working-directory: apk-distribution
+      - name: Prepare Gradle command & debug keystore
+        id: prepare
         run: |
-          if ! sha256sum -c app-debug.apk.sha256; then
-            echo "::error::SHA-256 checksum mismatch for apk-distribution/app-debug.apk"
-            echo "failed_stage=SHA-256 checksum verification" >> "$GITHUB_OUTPUT"
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "gradle_cmd=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using repository Gradle Wrapper (./gradlew)"
+          else
+            echo "gradle_cmd=gradle" >> "$GITHUB_OUTPUT"
+            echo "Gradle wrapper jar not present; falling back to pre-installed gradle 9.3.1"
+          fi
+
+          # Siapkan debug.keystore sesuai signingConfigs.debugConfig di app/build.gradle.kts
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+              echo "Restored debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated standard debug.keystore for CI"
+            fi
+          fi
+
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests (optional via manual trigger)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
+        run: |
+          ${{ steps.prepare.outputs.gradle_cmd }} :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build Debug APK
+        run: |
+          ${{ steps.prepare.outputs.gradle_cmd }} :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare Release Keystore
+        id: release_signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${RUNNER_TEMP}/my-upload-key.jks"
+            echo "mode=official" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${RUNNER_TEMP}/my-upload-key.jks" >> "$GITHUB_OUTPUT"
+            echo "Release signing: menggunakan keystore resmi dari GitHub Secrets."
+          else
+            TEMP_PASS=$(openssl rand -hex 16)
+            echo "::add-mask::${TEMP_PASS}"
+            keytool -genkeypair \
+              -keystore "${RUNNER_TEMP}/temp-upload-key.jks" \
+              -storepass "${TEMP_PASS}" \
+              -alias upload \
+              -keypass "${TEMP_PASS}" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=SnapThermal CI Temp,O=SnapThermal,C=ID" > /dev/null 2>&1
+            echo "mode=temporary" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${RUNNER_TEMP}/temp-upload-key.jks" >> "$GITHUB_OUTPUT"
+            echo "TEMP_SIGN_PASS=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "::warning::Secrets KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD belum diatur. Release APK ditandatangani dengan keystore sementara (bukan untuk Play Store)."
+          fi
+
+      - name: Build Release APK
+        env:
+          KEYSTORE_PATH: ${{ steps.release_signing.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ steps.release_signing.outputs.mode == 'official' && secrets.STORE_PASSWORD || env.TEMP_SIGN_PASS }}
+          KEY_PASSWORD: ${{ steps.release_signing.outputs.mode == 'official' && secrets.KEY_PASSWORD || env.TEMP_SIGN_PASS }}
+        run: |
+          ${{ steps.prepare.outputs.gradle_cmd }} :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APKs & generate SHA-256 checksums
+        id: verify
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/release-assets"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          DEBUG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_SRC="app/build/outputs/apk/release/app-release.apk"
+
+          if [ ! -s "$DEBUG_SRC" ]; then
+            echo "::error::Debug APK tidak ditemukan atau kosong: $DEBUG_SRC"
+            exit 1
+          fi
+          if [ ! -s "$RELEASE_SRC" ]; then
+            echo "::error::Release APK tidak ditemukan atau kosong: $RELEASE_SRC"
             exit 1
           fi
 
-          ACTUAL_SHA256=$(sha256sum app-debug.apk | awk '{print $1}')
-          echo "sha256=$ACTUAL_SHA256" >> "$GITHUB_OUTPUT"
+          RELEASE_MODE="${{ steps.release_signing.outputs.mode }}"
+          if [ "$RELEASE_MODE" = "official" ]; then
+            RELEASE_NAME="app-release.apk"
+          else
+            RELEASE_NAME="app-release-temp-signed.apk"
+          fi
 
-      - name: Create GitHub Release and upload APK
-        id: create_release
+          cp "$DEBUG_SRC" "$OUT_DIR/app-debug.apk"
+          cp "$RELEASE_SRC" "$OUT_DIR/$RELEASE_NAME"
+
+          unzip -tq "$OUT_DIR/app-debug.apk"
+          unzip -tq "$OUT_DIR/$RELEASE_NAME"
+
+          APKSIGNER=""
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/build-tools" ]; then
+            APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name "apksigner" -type f | sort -V | tail -n 1 || true)
+          fi
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$OUT_DIR/app-debug.apk"
+            "$APKSIGNER" verify --verbose "$OUT_DIR/$RELEASE_NAME"
+          fi
+
+          (
+            cd "$OUT_DIR"
+            sha256sum "app-debug.apk" > "app-debug.apk.sha256"
+            sha256sum "$RELEASE_NAME" > "${RELEASE_NAME}.sha256"
+            sha256sum -c "app-debug.apk.sha256"
+            sha256sum -c "${RELEASE_NAME}.sha256"
+          )
+
+          DEBUG_BYTES=$(stat -c%s "$OUT_DIR/app-debug.apk")
+          DEBUG_MB=$(awk -v b="$DEBUG_BYTES" 'BEGIN { printf "%.2f MB", b / 1048576 }')
+          DEBUG_SHA=$(awk '{print $1}' "$OUT_DIR/app-debug.apk.sha256")
+
+          RELEASE_BYTES=$(stat -c%s "$OUT_DIR/$RELEASE_NAME")
+          RELEASE_MB=$(awk -v b="$RELEASE_BYTES" 'BEGIN { printf "%.2f MB", b / 1048576 }')
+          RELEASE_SHA=$(awk '{print $1}' "$OUT_DIR/${RELEASE_NAME}.sha256")
+
+          echo "out_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+          echo "debug_size=${DEBUG_MB} (${DEBUG_BYTES} bytes)" >> "$GITHUB_OUTPUT"
+          echo "debug_sha=$DEBUG_SHA" >> "$GITHUB_OUTPUT"
+          echo "release_size=${RELEASE_MB} (${RELEASE_BYTES} bytes)" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapthermal-apks-${{ github.run_number }}-${{ steps.prepare.outputs.short_sha }}
+          path: ${{ steps.verify.outputs.out_dir }}/*
+          retention-days: 14
+
+      - name: Create GitHub Release (latest)
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          APK_BYTES="${{ steps.validate_apk.outputs.apk_bytes }}"
-          APK_MB="${{ steps.validate_apk.outputs.apk_mb }}"
-          SHA256="${{ steps.verify_checksum.outputs.sha256 }}"
-          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+          SHORT_SHA="${{ steps.prepare.outputs.short_sha }}"
+          RELEASE_TAG="build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}"
+          OUT_DIR="${{ steps.verify.outputs.out_dir }}"
+          RELEASE_NAME="${{ steps.verify.outputs.release_name }}"
+          RELEASE_MODE="${{ steps.release_signing.outputs.mode }}"
+          COMMIT_SUBJECT=$(git log -1 --pretty=%s)
 
-          NOTES=$(cat <<EOF
-          Prebuilt Android Debug APK for **SnapThermal** (\`com.aistudio.snapthermal.kprtxm\`).
+          DEBUG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+          RELEASE_URL_DL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${RELEASE_NAME}"
 
-          - **Tag**: \`${RELEASE_TAG}\`
-          - **APK Asset**: \`app-debug.apk\`
-          - **APK Size**: ${APK_MB} (${APK_BYTES} bytes)
-          - **SHA-256**: \`${SHA256}\`
-          - **Direct Download**: ${DIRECT_URL}
+          SIGNING_NOTE="Ditandatangani menggunakan **keystore release resmi** dari GitHub Secrets (siap update & distribusi)."
+          if [ "$RELEASE_MODE" != "official" ]; then
+            SIGNING_NOTE="> **Perhatian:** Secrets \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, dan \`KEY_PASSWORD\` belum diatur di repository GitHub. File \`${RELEASE_NAME}\` ditandatangani keystore sementara untuk pengujian (bukan untuk Play Store). Tambahkan ketiga secret tersebut di **Settings > Secrets and variables > Actions** agar otomatis menghasilkan \`app-release.apk\` resmi."
+          fi
 
-          > Note: This is a debug build compiled in the Google AI Studio Android environment for testing on compatible Android devices.
-          EOF
-          )
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            echo "## SnapThermal — Auto Build #${GITHUB_RUN_NUMBER}"
+            echo ""
+            echo "- **Application ID**: \`com.aistudio.snapthermal.kprtxm\`"
+            echo "- **Branch**: \`${GITHUB_REF_NAME}\`"
+            echo "- **Commit**: \`${SHORT_SHA}\` — ${COMMIT_SUBJECT}"
+            echo ""
+            echo "| Varian | File | Ukuran | SHA-256 |"
+            echo "| :--- | :--- | :--- | :--- |"
+            echo "| **Debug** | [\`app-debug.apk\`](${DEBUG_URL}) | ${{ steps.verify.outputs.debug_size }} | \`${{ steps.verify.outputs.debug_sha }}\` |"
+            echo "| **Release** | [\`${RELEASE_NAME}\`](${RELEASE_URL_DL}) | ${{ steps.verify.outputs.release_size }} | \`${{ steps.verify.outputs.release_sha }}\` |"
+            echo ""
+            echo "${SIGNING_NOTE}"
+          } > "$NOTES_FILE"
 
-          RELEASE_URL=$(gh release create "$RELEASE_TAG" \
-            "apk-distribution/app-debug.apk" \
-            --title "SnapThermal Debug APK (${RELEASE_TAG})" \
-            --notes "$NOTES" \
+          RELEASE_PAGE=$(gh release create "$RELEASE_TAG" \
+            "$OUT_DIR/app-debug.apk" \
+            "$OUT_DIR/app-debug.apk.sha256" \
+            "$OUT_DIR/$RELEASE_NAME" \
+            "$OUT_DIR/${RELEASE_NAME}.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "SnapThermal Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+            --notes-file "$NOTES_FILE" \
             --latest)
 
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
-          echo "direct_url=$DIRECT_URL" >> "$GITHUB_OUTPUT"
+          echo "release_page=$RELEASE_PAGE" >> "$GITHUB_OUTPUT"
+          echo "debug_url=$DEBUG_URL" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL_DL" >> "$GITHUB_OUTPUT"
 
-      - name: Write success summary
+      - name: Write workflow summary
         if: success()
         run: |
+          RELEASE_NAME="${{ steps.verify.outputs.release_name }}"
+          RELEASE_MODE="${{ steps.release_signing.outputs.mode }}"
           {
-            echo "## APK Release Summary"
+            echo "## SnapThermal APK Build & Release Summary"
             echo ""
             echo "| Field | Value |"
             echo "| :--- | :--- |"
-            echo "| **Publish Status** | SUCCESSFUL |"
-            echo "| **Application** | SnapThermal |"
-            echo "| **Application ID** | \`com.aistudio.snapthermal.kprtxm\` |"
-            echo "| **Release Tag** | \`${{ steps.create_release.outputs.release_tag }}\` |"
-            echo "| **APK Size** | ${{ steps.validate_apk.outputs.apk_mb }} (${{ steps.validate_apk.outputs.apk_bytes }} bytes) |"
-            echo "| **SHA-256** | \`${{ steps.verify_checksum.outputs.sha256 }}\` |"
-            echo "| **GitHub Release** | ${{ steps.create_release.outputs.release_url }} |"
-            echo "| **Direct Download** | ${{ steps.create_release.outputs.direct_url }} |"
+            echo "| **Status** | SUCCESSFUL |"
+            echo "| **Release Tag** | \`${{ steps.release.outputs.release_tag }}\` |"
+            echo "| **Release Signing** | \`${RELEASE_MODE}\` |"
+            echo "| **Debug APK** | ${{ steps.verify.outputs.debug_size }} — [Download](${{ steps.release.outputs.debug_url }}) |"
+            echo "| **Debug SHA-256** | \`${{ steps.verify.outputs.debug_sha }}\` |"
+            echo "| **Release APK** | \`${RELEASE_NAME}\` (${{ steps.verify.outputs.release_size }}) — [Download](${{ steps.release.outputs.release_url }}) |"
+            echo "| **Release SHA-256** | \`${{ steps.verify.outputs.release_sha }}\` |"
+            echo "| **Release Page** | ${{ steps.release.outputs.release_page }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Write failure summary
-        if: failure()
+      - name: Clean up temporary keystores
+        if: always()
         run: |
-          {
-            echo "## APK Release Summary"
-            echo ""
-            echo "- **Publish Status**: FAILED"
-            echo "- **Application**: SnapThermal (\`com.aistudio.snapthermal.kprtxm\`)"
-            echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Note**: Check the failing step logs above. No release was created."
-          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f "${RUNNER_TEMP}/my-upload-key.jks" \
+                "${RUNNER_TEMP}/temp-upload-key.jks" \
+                "${RUNNER_TEMP}/release-notes.md" \
+                debug.keystore

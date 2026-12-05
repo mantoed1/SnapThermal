@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
               onCycleFlash = viewModel::cycleFlashMode,
               onToggleCameraLens = viewModel::toggleCameraLens,
               onToggleAspect = viewModel::toggleCaptureAspect,
+              onAutoSaveOriginalChange = viewModel::setAutoSaveOriginal,
               onTogglePaperWidth = viewModel::togglePaperWidthQuick,
               onOpenSettings = {
                 viewModel.resetPrintJobState()
@@ -64,6 +65,13 @@ class MainActivity : ComponentActivity() {
               onCaptureStarted = { viewModel.setCapturing(true) },
               onImageCaptured = { proxy ->
                 viewModel.onImageCaptured(proxy) {
+                  navController.navigate(SnapRoutes.PREVIEW) {
+                    launchSingleTop = true
+                  }
+                }
+              },
+              onGalleryImageSelected = { uri ->
+                viewModel.onGalleryImageSelected(uri) {
                   navController.navigate(SnapRoutes.PREVIEW) {
                     launchSingleTop = true
                   }

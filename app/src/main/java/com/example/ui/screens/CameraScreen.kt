@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -14,8 +16,11 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,10 +38,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,6 +56,7 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +84,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -101,10 +114,12 @@ fun CameraScreen(
   onCycleFlash: () -> Unit,
   onToggleCameraLens: () -> Unit,
   onToggleAspect: () -> Unit,
+  onAutoSaveOriginalChange: (Boolean) -> Unit,
   onTogglePaperWidth: () -> Unit,
   onOpenSettings: () -> Unit,
   onCaptureStarted: () -> Unit,
   onImageCaptured: (ImageProxy) -> Unit,
+  onGalleryImageSelected: (Uri) -> Unit,
   onCaptureError: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -122,6 +137,14 @@ fun CameraScreen(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasCameraPermission = granted
+  }
+
+  val photoPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+  ) { uri ->
+    if (uri != null) {
+      onGalleryImageSelected(uri)
+    }
   }
 
   LaunchedEffect(Unit) {
@@ -248,40 +271,22 @@ fun CameraScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
       ) {
-        // Zero-Storage & Aspect Chip Row
+        // Auto-Save Original Toggle & Aspect Chip Row
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 10.dp),
+            .padding(bottom = 6.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Surface(
-            color = CharcoalSurface,
-            shape = RoundedCornerShape(50),
-            border = androidx.compose.foundation.BorderStroke(1.dp, CharcoalBorder),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = ThermalOrange,
-                modifier = Modifier.size(13.dp),
-              )
-              Text(
-                text = stringResource(R.string.zero_storage_badge),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
+          AutoSaveOriginalTogglePill(
+            checked = cameraState.autoSaveOriginal,
+            onCheckedChange = onAutoSaveOriginalChange,
+          )
 
           Surface(
             modifier = Modifier
+              .minimumInteractiveComponentSize()
               .clip(RoundedCornerShape(50))
               .clickable(onClick = onToggleAspect)
               .testTag("aspect_toggle_button"),
@@ -290,7 +295,7 @@ fun CameraScreen(
             border = androidx.compose.foundation.BorderStroke(1.dp, CharcoalBorder),
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -423,6 +428,43 @@ fun CameraScreen(
             }
           }
         }
+
+        // Dynamic Storage Status Micro-Badge
+        val badgeColor by animateColorAsState(
+          targetValue = if (cameraState.autoSaveOriginal) {
+            ThermalOrange
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
+          label = "storage_badge_color",
+        )
+        Row(
+          modifier = Modifier.padding(top = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(
+            imageVector = if (cameraState.autoSaveOriginal) {
+              Icons.Rounded.PhotoLibrary
+            } else {
+              Icons.Rounded.Lock
+            },
+            contentDescription = null,
+            tint = if (cameraState.autoSaveOriginal) ThermalOrange else badgeColor,
+            modifier = Modifier.size(12.dp),
+          )
+          Text(
+            text = stringResource(
+              if (cameraState.autoSaveOriginal) {
+                R.string.auto_save_active_badge
+              } else {
+                R.string.zero_storage_badge
+              },
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = badgeColor,
+          )
+        }
       }
 
       if (cameraState.captureError != null) {
@@ -434,7 +476,7 @@ fun CameraScreen(
         )
       }
 
-      // Bottom Bar: Switch Camera, Shutter, Quick Paper Toggle (58mm / 80mm)
+      // Bottom Bar: Switch Camera, Shutter, Gallery Picker, Quick Paper Toggle (58mm / 80mm)
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -446,7 +488,7 @@ fun CameraScreen(
           onClick = onToggleCameraLens,
           enabled = hasCameraPermission && !cameraState.isCapturing,
           modifier = Modifier
-            .size(54.dp)
+            .size(52.dp)
             .clip(CircleShape)
             .background(CharcoalElevated)
             .border(1.dp, CharcoalBorder, CircleShape)
@@ -456,7 +498,7 @@ fun CameraScreen(
             imageVector = Icons.Rounded.Cameraswitch,
             contentDescription = stringResource(R.string.cd_switch_camera),
             tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(26.dp),
+            modifier = Modifier.size(25.dp),
           )
         }
 
@@ -467,7 +509,7 @@ fun CameraScreen(
         )
         Box(
           modifier = Modifier
-            .size(82.dp)
+            .size(78.dp)
             .scale(shutterScale)
             .clip(CircleShape)
             .border(4.dp, Color.White, CircleShape)
@@ -500,48 +542,164 @@ fun CameraScreen(
             imageVector = Icons.Rounded.PhotoCamera,
             contentDescription = stringResource(R.string.cd_shutter),
             tint = Color.White,
-            modifier = Modifier.size(30.dp),
+            modifier = Modifier.size(29.dp),
           )
         }
 
-        // Quick Paper Toggle (58mm / 80mm)
-        Surface(
-          modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onTogglePaperWidth)
-            .testTag("quick_paper_toggle"),
-          color = CharcoalElevated,
-          shape = RoundedCornerShape(16.dp),
-          border = androidx.compose.foundation.BorderStroke(1.dp, ThermalOrange.copy(alpha = 0.65f)),
+        // Right group: Gallery Picker (right of Shutter) + Quick Paper Toggle (58mm / 80mm)
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+          IconButton(
+            onClick = {
+              photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+              )
+            },
+            enabled = !cameraState.isCapturing,
+            modifier = Modifier
+              .size(50.dp)
+              .clip(CircleShape)
+              .background(CharcoalElevated)
+              .border(1.dp, CharcoalBorder, CircleShape)
+              .testTag("gallery_picker_button"),
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.ReceiptLong,
-                contentDescription = stringResource(R.string.cd_paper_toggle),
-                tint = ThermalOrange,
-                modifier = Modifier.size(16.dp),
-              )
-              Text(
-                text = "${settings.paperWidth.mm}mm",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-              text = "${settings.paperWidth.dotWidth}px",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Icon(
+              imageVector = Icons.Rounded.PhotoLibrary,
+              contentDescription = stringResource(R.string.cd_pick_gallery),
+              tint = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(23.dp),
             )
           }
+
+          Surface(
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(16.dp))
+              .clickable(onClick = onTogglePaperWidth)
+              .testTag("quick_paper_toggle"),
+            color = CharcoalElevated,
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, ThermalOrange.copy(alpha = 0.65f)),
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.ReceiptLong,
+                  contentDescription = stringResource(R.string.cd_paper_toggle),
+                  tint = ThermalOrange,
+                  modifier = Modifier.size(15.dp),
+                )
+                Text(
+                  text = "${settings.paperWidth.mm}mm",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                )
+              }
+              Spacer(modifier = Modifier.height(1.dp))
+              Text(
+                text = "${settings.paperWidth.dotWidth}px",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AutoSaveOriginalTogglePill(
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val cd = stringResource(R.string.cd_auto_save_toggle)
+  val stateDesc = stringResource(
+    if (checked) R.string.auto_save_state_on else R.string.auto_save_state_off,
+  )
+  val trackColor by animateColorAsState(
+    targetValue = if (checked) ThermalOrange else CharcoalBorder,
+    label = "auto_save_track",
+  )
+  val borderColor by animateColorAsState(
+    targetValue = if (checked) ThermalOrange.copy(alpha = 0.7f) else CharcoalBorder,
+    label = "auto_save_border",
+  )
+  val thumbOffset by animateDpAsState(
+    targetValue = if (checked) 17.dp else 3.dp,
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    label = "auto_save_thumb",
+  )
+
+  Box(
+    modifier = modifier
+      .minimumInteractiveComponentSize()
+      .clip(RoundedCornerShape(50))
+      .semantics(mergeDescendants = true) {
+        contentDescription = cd
+        stateDescription = stateDesc
+      }
+      .toggleable(
+        value = checked,
+        role = Role.Switch,
+        onValueChange = onCheckedChange,
+      )
+      .testTag("auto_save_original_toggle"),
+    contentAlignment = Alignment.CenterStart,
+  ) {
+    Surface(
+      color = if (checked) MaterialTheme.colorScheme.primaryContainer else CharcoalSurface,
+      shape = RoundedCornerShape(50),
+      border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+    ) {
+      Row(
+        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.PhotoLibrary,
+          contentDescription = null,
+          tint = if (checked) ThermalOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(13.dp),
+        )
+        Text(
+          text = stringResource(R.string.auto_save_toggle_label),
+          style = MaterialTheme.typography.labelSmall,
+          color = if (checked) {
+            MaterialTheme.colorScheme.onSurface
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
+        )
+        // Compact sliding toggle track (34dp x 19dp)
+        Box(
+          modifier = Modifier
+            .width(34.dp)
+            .height(19.dp)
+            .clip(CircleShape)
+            .background(trackColor),
+          contentAlignment = Alignment.CenterStart,
+        ) {
+          Box(
+            modifier = Modifier
+              .offset(x = thumbOffset)
+              .size(14.dp)
+              .clip(CircleShape)
+              .background(if (checked) Color.White else MaterialTheme.colorScheme.onSurfaceVariant),
+          )
         }
       }
     }

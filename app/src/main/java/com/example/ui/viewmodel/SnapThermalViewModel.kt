@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.camera.core.ImageProxy
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.model.CaptureAspect
 import com.example.data.model.ConnectionType
 import com.example.data.model.DitheringMode
@@ -38,6 +39,7 @@ data class CameraUiState(
   val flashMode: FlashMode = FlashMode.OFF,
   val isFrontCamera: Boolean = false,
   val aspect: CaptureAspect = CaptureAspect.RATIO_3_4,
+  val autoSaveOriginal: Boolean = false,
   val isCapturing: Boolean = false,
   val captureError: String? = null,
 )
@@ -123,6 +125,10 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
     }
   }
 
+  fun setAutoSaveOriginal(enabled: Boolean) {
+    _cameraState.update { it.copy(autoSaveOriginal = enabled) }
+  }
+
   fun setCapturing(capturing: Boolean) {
     _cameraState.update { it.copy(isCapturing = capturing, captureError = null) }
   }
@@ -152,6 +158,7 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
   ) {
     val isFront = _cameraState.value.isFrontCamera
     val aspect = _cameraState.value.aspect
+    val shouldAutoSaveOriginal = _cameraState.value.autoSaveOriginal
     val currentSettings = settings.value
 
     viewModelScope.launch {
@@ -166,23 +173,73 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
       }
       _printJobState.value = PrintJobState.Idle
 
-      val decoded = withContext(Dispatchers.Default) {
-        ThermalImageProcessor.decodeNormalizedWorkingBitmap(
+      val captureResult = withContext(Dispatchers.Default) {
+        ThermalImageProcessor.extractAndDecodeCapture(
           imageProxy = imageProxy,
           isFrontCamera = isFront,
           aspect = aspect,
+          captureOriginal = shouldAutoSaveOriginal,
           maxWidth = PaperWidth.MM_80.dotWidth,
         )
       }
 
       val previousSource = sourceWorkingBitmap
-      sourceWorkingBitmap = decoded
+      sourceWorkingBitmap = captureResult.workingBitmap
       previousSource?.recycle()
-      capturedTimestampMillis = System.currentTimeMillis()
+      val sessionTimestamp = System.currentTimeMillis()
+      capturedTimestampMillis = sessionTimestamp
+
+      // Automatically save the full-color original photo when toggle is ON (default is OFF)
+      if (shouldAutoSaveOriginal) {
+        val origBytes = captureResult.originalJpegBytes
+        val origFallback = captureResult.originalFallbackBitmap
+        val rotationDeg = captureResult.rotationDegrees
+        val app = getApplication<Application>()
+
+        viewModelScope.launch {
+          val saveResult = withContext(Dispatchers.IO) {
+            try {
+              when {
+                origBytes != null -> GallerySaver.saveOriginalJpegToGallery(
+                  context = app,
+                  jpegBytes = origBytes,
+                  rotationDegrees = rotationDeg,
+                  isFrontCamera = isFront,
+                  fileName = GallerySaver.defaultOriginalFileName(sessionTimestamp),
+                )
+                origFallback != null -> GallerySaver.saveOriginalBitmapToGallery(
+                  context = app,
+                  bitmap = origFallback,
+                  rotationDegrees = rotationDeg,
+                  isFrontCamera = isFront,
+                  fileName = GallerySaver.defaultOriginalFileName(sessionTimestamp),
+                )
+                else -> Result.failure(
+                  IllegalStateException(app.getString(R.string.auto_save_original_failed_msg)),
+                )
+              }
+            } finally {
+              if (origFallback != null && !origFallback.isRecycled) {
+                origFallback.recycle()
+              }
+            }
+          }
+
+          if (capturedTimestampMillis == sessionTimestamp && sourceWorkingBitmap != null) {
+            val message = saveResult.fold(
+              onSuccess = { app.getString(R.string.auto_saved_original_msg) },
+              onFailure = { err ->
+                err.localizedMessage ?: app.getString(R.string.auto_save_original_failed_msg)
+              },
+            )
+            _previewState.update { it.copy(galleryMessage = message) }
+          }
+        }
+      }
 
       val processed = withContext(Dispatchers.Default) {
         ThermalImageProcessor.processForThermalPrint(
-          sourceBitmap = decoded,
+          sourceBitmap = captureResult.workingBitmap,
           paperWidth = currentSettings.paperWidth,
           ditheringMode = currentSettings.ditheringMode,
           printDensity = currentSettings.printDensity,
@@ -190,7 +247,80 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
           contrast = 1.0f,
           includeTimestamp = true,
           watermarkNote = "",
-          timestampMillis = capturedTimestampMillis,
+          timestampMillis = sessionTimestamp,
+        )
+      }
+
+      currentRaster = processed.raster
+      _previewState.update {
+        it.copy(
+          previewBitmap = processed.previewBitmap,
+          isProcessing = false,
+        )
+      }
+      _cameraState.update { it.copy(isCapturing = false) }
+      onReadyForPreview()
+    }
+  }
+
+  fun onGalleryImageSelected(
+    uri: Uri,
+    onReadyForPreview: () -> Unit,
+  ) {
+    val currentSettings = settings.value
+    val app = getApplication<Application>()
+
+    viewModelScope.launch {
+      _cameraState.update { it.copy(isCapturing = true, captureError = null) }
+      _previewState.update {
+        PreviewUiState(
+          isProcessing = true,
+          brightness = 0f,
+          contrast = 1.0f,
+          includeTimestamp = true,
+          watermarkNote = "",
+        )
+      }
+      _printJobState.value = PrintJobState.Idle
+
+      val decodeResult = withContext(Dispatchers.IO) {
+        runCatching {
+          ThermalImageProcessor.decodeWorkingBitmapFromUri(
+            context = app,
+            uri = uri,
+            maxWidth = PaperWidth.MM_80.dotWidth,
+          )
+        }
+      }
+
+      val workingBitmap = decodeResult.getOrElse { err ->
+        _previewState.value = PreviewUiState()
+        _cameraState.update {
+          it.copy(
+            isCapturing = false,
+            captureError = err.localizedMessage ?: app.getString(R.string.gallery_pick_error),
+          )
+        }
+        return@launch
+      }
+
+      val previousSource = sourceWorkingBitmap
+      sourceWorkingBitmap = workingBitmap
+      previousSource?.recycle()
+      val sessionTimestamp = System.currentTimeMillis()
+      capturedTimestampMillis = sessionTimestamp
+
+      val processed = withContext(Dispatchers.Default) {
+        ThermalImageProcessor.processForThermalPrint(
+          sourceBitmap = workingBitmap,
+          paperWidth = currentSettings.paperWidth,
+          ditheringMode = currentSettings.ditheringMode,
+          printDensity = currentSettings.printDensity,
+          brightness = 0f,
+          contrast = 1.0f,
+          includeTimestamp = true,
+          watermarkNote = "",
+          timestampMillis = sessionTimestamp,
         )
       }
 
