@@ -23,8 +23,11 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class MonochromeRaster(
@@ -46,6 +49,18 @@ data class DecodedCaptureResult(
 )
 
 object ThermalImageProcessor {
+
+  private const val BILATERAL_RADIUS = 3
+  private const val BILATERAL_SPATIAL_SIGMA = 2.2f
+  private const val BILATERAL_RANGE_SIGMA = 30f
+
+  private val spatialWeights: FloatArray = FloatArray(BILATERAL_RADIUS + 1) { d ->
+    exp(-(d * d) / (2f * BILATERAL_SPATIAL_SIGMA * BILATERAL_SPATIAL_SIGMA))
+  }
+
+  private val rangeWeightLut: FloatArray = FloatArray(256) { diff ->
+    exp(-(diff * diff) / (2f * BILATERAL_RANGE_SIGMA * BILATERAL_RANGE_SIGMA))
+  }
 
   /**
    * Decodes an in-memory [ImageProxy] without writing anything to disk or MediaStore,
@@ -343,6 +358,7 @@ object ThermalImageProcessor {
     includeTimestamp: Boolean,
     watermarkNote: String,
     timestampMillis: Long = System.currentTimeMillis(),
+    beautyFilterEnabled: Boolean = false,
   ): ThermalProcessedResult {
     val targetWidth = paperWidth.dotWidth
     val targetHeight = max(
@@ -368,16 +384,15 @@ object ThermalImageProcessor {
       PrintDensity.DARK -> -22f
     }
 
-    val lum = FloatArray(targetWidth * targetHeight)
-    for (i in argb.indices) {
-      val px = argb[i]
-      val r = (px shr 16) and 0xFF
-      val g = (px shr 8) and 0xFF
-      val b = px and 0xFF
-      val y = 0.299f * r + 0.587f * g + 0.114f * b
-      val adjusted = ((y - 128f) * contrast + 128f + brightness + densityBias)
-      lum[i] = adjusted.coerceIn(0f, 255f)
-    }
+    val lum = computeLuminancePlane(
+      argb = argb,
+      width = targetWidth,
+      height = targetHeight,
+      brightness = brightness,
+      contrast = contrast,
+      densityBias = densityBias,
+      beautyFilterEnabled = beautyFilterEnabled,
+    )
 
     val blackDots = BooleanArray(targetWidth * targetHeight)
     when (ditheringMode) {
@@ -455,6 +470,175 @@ object ThermalImageProcessor {
         packedBytes = packedBytes,
       ),
     )
+  }
+
+  /**
+   * Computes the normalized luminance plane (0..255) from [argb] pixels.
+   * When [beautyFilterEnabled] is true, applies:
+   * 1. Soft red-boosted portrait channel mix to reduce reddish blemishes on skin.
+   * 2. Two-pass separable bilateral (edge-preserving) smoothing so pores and fine noise
+   *    are smoothed while eyes, eyelashes, hair, and text edges stay crisp.
+   * 3. Shadow-protected high-key whitening curve biased gently toward YCbCr skin tones
+   *    so faces print clean, bright, and porcelain-smooth on 1-bit thermal paper.
+   */
+  internal fun computeLuminancePlane(
+    argb: IntArray,
+    width: Int,
+    height: Int,
+    brightness: Float,
+    contrast: Float,
+    densityBias: Float,
+    beautyFilterEnabled: Boolean,
+  ): FloatArray {
+    val count = width * height
+    val lum = FloatArray(count)
+
+    if (!beautyFilterEnabled) {
+      for (i in 0 until count) {
+        val px = argb[i]
+        val r = (px shr 16) and 0xFF
+        val g = (px shr 8) and 0xFF
+        val b = px and 0xFF
+        val y = 0.299f * r + 0.587f * g + 0.114f * b
+        lum[i] = ((y - 128f) * contrast + 128f + brightness + densityBias).coerceIn(0f, 255f)
+      }
+      return lum
+    }
+
+    val skinWeights = FloatArray(count)
+    val baseLum = FloatArray(count)
+
+    for (i in 0 until count) {
+      val px = argb[i]
+      val r = (px shr 16) and 0xFF
+      val g = (px shr 8) and 0xFF
+      val b = px and 0xFF
+
+      val yStd = 0.299f * r + 0.587f * g + 0.114f * b
+      val cb = 128f - 0.168736f * r - 0.331264f * g + 0.5f * b
+      val cr = 128f + 0.5f * r - 0.418688f * g - 0.081312f * b
+
+      val cbW = softRangeWeight(cb, low = 77f, high = 125f, feather = 12f)
+      val crW = softRangeWeight(cr, low = 135f, high = 175f, feather = 12f)
+      val lumGate = ((yStd - 35f) / 40f).coerceIn(0f, 1f)
+      val skinW = cbW * crW * lumGate
+      skinWeights[i] = skinW
+
+      // Portrait red-boosted luminance fades reddish blemishes and evens skin tone naturally
+      val yPortrait = 0.48f * r + 0.42f * g + 0.10f * b
+      val mix = 0.30f + 0.70f * skinW
+      baseLum[i] = (yStd + (yPortrait - yStd) * mix).coerceIn(0f, 255f)
+    }
+
+    // Two-pass separable edge-preserving bilateral filter (fast, eliminates fine pores & noise)
+    val temp = FloatArray(count)
+    val smoothed = FloatArray(count)
+    if (width >= 3 && height >= 3) {
+      separableBilateralHorizontal(baseLum, temp, width, height)
+      separableBilateralVertical(temp, smoothed, width, height)
+      separableBilateralHorizontal(smoothed, temp, width, height)
+      separableBilateralVertical(temp, smoothed, width, height)
+    } else {
+      System.arraycopy(baseLum, 0, smoothed, 0, count)
+    }
+
+    for (i in 0 until count) {
+      val orig = baseLum[i]
+      val skinW = skinWeights[i]
+      val smoothBlend = (0.48f + 0.47f * skinW).coerceIn(0f, 0.95f)
+      val s = orig + (smoothed[i] - orig) * smoothBlend
+
+      // Anchor deep blacks (pupils, lashes, hair, text) so high-key whitening stays crisp
+      val darkKeep = ((s - 28f) / 52f).coerceIn(0f, 1f)
+      val t = (s / 255f).coerceIn(0f, 1f)
+      val gammaLifted = 255f * t.pow(0.80f)
+      val baseBright = s + (gammaLifted - s) * darkKeep
+
+      // Extra clean porcelain lift focused on skin midtones & highlights
+      val skinGlow = 24f * skinW * darkKeep * (1f - 0.35f * t)
+      var clean = (baseBright + skinGlow).coerceIn(0f, 255f)
+
+      // Soft highlight roll-off to remove stray pepper dots on bright forehead/cheeks
+      if (clean > 236f) {
+        clean = (clean + (clean - 236f) * 0.45f).coerceAtMost(255f)
+      }
+
+      lum[i] = ((clean - 128f) * contrast + 128f + brightness + densityBias).coerceIn(0f, 255f)
+    }
+
+    return lum
+  }
+
+  private fun softRangeWeight(value: Float, low: Float, high: Float, feather: Float): Float {
+    return when {
+      value in low..high -> 1f
+      value < low -> ((value - (low - feather)) / feather).coerceIn(0f, 1f)
+      else -> (((high + feather) - value) / feather).coerceIn(0f, 1f)
+    }
+  }
+
+  private fun separableBilateralHorizontal(
+    src: FloatArray,
+    dst: FloatArray,
+    width: Int,
+    height: Int,
+  ) {
+    val maxX = width - 1
+    for (y in 0 until height) {
+      val row = y * width
+      for (x in 0 until width) {
+        val center = src[row + x]
+        var sum = center * spatialWeights[0]
+        var wSum = spatialWeights[0]
+        for (d in 1..BILATERAL_RADIUS) {
+          val sw = spatialWeights[d]
+          val lx = if (x - d >= 0) x - d else 0
+          val lv = src[row + lx]
+          val lw = sw * rangeWeightLut[abs(lv - center).toInt().coerceAtMost(255)]
+          sum += lv * lw
+          wSum += lw
+
+          val rx = if (x + d <= maxX) x + d else maxX
+          val rv = src[row + rx]
+          val rw = sw * rangeWeightLut[abs(rv - center).toInt().coerceAtMost(255)]
+          sum += rv * rw
+          wSum += rw
+        }
+        dst[row + x] = sum / wSum
+      }
+    }
+  }
+
+  private fun separableBilateralVertical(
+    src: FloatArray,
+    dst: FloatArray,
+    width: Int,
+    height: Int,
+  ) {
+    val maxY = height - 1
+    for (y in 0 until height) {
+      val row = y * width
+      for (x in 0 until width) {
+        val center = src[row + x]
+        var sum = center * spatialWeights[0]
+        var wSum = spatialWeights[0]
+        for (d in 1..BILATERAL_RADIUS) {
+          val sw = spatialWeights[d]
+          val uy = if (y - d >= 0) y - d else 0
+          val uv = src[uy * width + x]
+          val uw = sw * rangeWeightLut[abs(uv - center).toInt().coerceAtMost(255)]
+          sum += uv * uw
+          wSum += uw
+
+          val dy = if (y + d <= maxY) y + d else maxY
+          val dv = src[dy * width + x]
+          val dw = sw * rangeWeightLut[abs(dv - center).toInt().coerceAtMost(255)]
+          sum += dv * dw
+          wSum += dw
+        }
+        dst[row + x] = sum / wSum
+      }
+    }
   }
 
   /**

@@ -40,12 +40,14 @@ data class CameraUiState(
   val isFrontCamera: Boolean = false,
   val aspect: CaptureAspect = CaptureAspect.RATIO_3_4,
   val autoSaveOriginal: Boolean = false,
+  val beautyFilterEnabled: Boolean = false,
   val isCapturing: Boolean = false,
   val captureError: String? = null,
 )
 
 data class PreviewUiState(
   val previewBitmap: Bitmap? = null,
+  val beautyFilterEnabled: Boolean = false,
   val brightness: Float = 0f,
   val contrast: Float = 1.0f,
   val includeTimestamp: Boolean = true,
@@ -129,6 +131,10 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
     _cameraState.update { it.copy(autoSaveOriginal = enabled) }
   }
 
+  fun toggleBeautyFilter() {
+    _cameraState.update { it.copy(beautyFilterEnabled = !it.beautyFilterEnabled) }
+  }
+
   fun setCapturing(capturing: Boolean) {
     _cameraState.update { it.copy(isCapturing = capturing, captureError = null) }
   }
@@ -159,12 +165,14 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
     val isFront = _cameraState.value.isFrontCamera
     val aspect = _cameraState.value.aspect
     val shouldAutoSaveOriginal = _cameraState.value.autoSaveOriginal
+    val useBeautyFilter = _cameraState.value.beautyFilterEnabled
     val currentSettings = settings.value
 
     viewModelScope.launch {
       _previewState.update {
         PreviewUiState(
           isProcessing = true,
+          beautyFilterEnabled = useBeautyFilter,
           brightness = 0f,
           contrast = 1.0f,
           includeTimestamp = true,
@@ -248,6 +256,7 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
           includeTimestamp = true,
           watermarkNote = "",
           timestampMillis = sessionTimestamp,
+          beautyFilterEnabled = useBeautyFilter,
         )
       }
 
@@ -267,6 +276,7 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
     uri: Uri,
     onReadyForPreview: () -> Unit,
   ) {
+    val useBeautyFilter = _cameraState.value.beautyFilterEnabled
     val currentSettings = settings.value
     val app = getApplication<Application>()
 
@@ -275,6 +285,7 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
       _previewState.update {
         PreviewUiState(
           isProcessing = true,
+          beautyFilterEnabled = useBeautyFilter,
           brightness = 0f,
           contrast = 1.0f,
           includeTimestamp = true,
@@ -321,6 +332,7 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
           includeTimestamp = true,
           watermarkNote = "",
           timestampMillis = sessionTimestamp,
+          beautyFilterEnabled = useBeautyFilter,
         )
       }
 
@@ -334,6 +346,12 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
       _cameraState.update { it.copy(isCapturing = false) }
       onReadyForPreview()
     }
+  }
+
+  fun setPreviewBeautyFilter(enabled: Boolean) {
+    _previewState.update { it.copy(beautyFilterEnabled = enabled) }
+    _cameraState.update { it.copy(beautyFilterEnabled = enabled) }
+    schedulePreviewRender()
   }
 
   fun updateBrightness(value: Float) {
@@ -381,6 +399,7 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
           includeTimestamp = prevState.includeTimestamp,
           watermarkNote = prevState.watermarkNote,
           timestampMillis = capturedTimestampMillis,
+          beautyFilterEnabled = prevState.beautyFilterEnabled,
         )
       }
 

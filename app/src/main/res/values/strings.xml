@@ -33,6 +33,12 @@
     <string name="flash_off">Off</string>
     <string name="flash_auto">Auto</string>
     <string name="flash_on">On</string>
+    <string name="cd_beauty_filter">Filter Halus dan Cerah Kulit</string>
+    <string name="beauty_filter_state_on">Aktif</string>
+    <string name="beauty_filter_state_off">Nonaktif</string>
+    <string name="beauty_filter_active_badge">FILTER HALUS &amp; CERAH • ON</string>
+    <string name="beauty_filter_preview_label">Filter Halus &amp; Putih</string>
+    <string name="beauty_filter_preview_desc">Menghaluskan dan mencerahkan kulit agar cetak bersih</string>
 
     <!-- Preview Screen -->
     <string name="retake">Ulangi</string>

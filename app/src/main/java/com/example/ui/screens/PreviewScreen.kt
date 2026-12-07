@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -108,6 +109,7 @@ fun PreviewScreen(
   devices: List<PrinterDevice>,
   printJobState: PrintJobState,
   onRetake: () -> Unit,
+  onBeautyFilterToggle: (Boolean) -> Unit,
   onBrightnessChange: (Float) -> Unit,
   onContrastChange: (Float) -> Unit,
   onTimestampToggle: (Boolean) -> Unit,
@@ -363,6 +365,73 @@ fun PreviewScreen(
                   .weight(1f)
                   .testTag("chip_threshold"),
               )
+            }
+
+            // Smooth & Bright Skin Filter toggle (synced with camera button for live before/after)
+            Surface(
+              color = if (previewState.beautyFilterEnabled) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+              } else {
+                CharcoalElevated
+              },
+              shape = RoundedCornerShape(12.dp),
+              border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                if (previewState.beautyFilterEnabled) {
+                  ThermalOrange.copy(alpha = 0.65f)
+                } else {
+                  CharcoalBorder
+                },
+              ),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(
+                  modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.FaceRetouchingNatural,
+                    contentDescription = null,
+                    tint = if (previewState.beautyFilterEnabled) {
+                      ThermalOrange
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Column {
+                    Text(
+                      text = stringResource(R.string.beauty_filter_preview_label),
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = stringResource(R.string.beauty_filter_preview_desc),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+                Switch(
+                  checked = previewState.beautyFilterEnabled,
+                  onCheckedChange = onBeautyFilterToggle,
+                  colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = ThermalOrange,
+                  ),
+                  modifier = Modifier.testTag("preview_beauty_filter_switch"),
+                )
+              }
             }
 
             // Brightness Slider

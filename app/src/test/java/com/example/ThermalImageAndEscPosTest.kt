@@ -89,4 +89,78 @@ class ThermalImageAndEscPosTest {
     assertFalse(bytes.size >= 4 && bytes[n - 4] == 0x1D.toByte() && bytes[n - 3] == 0x56.toByte())
     assertTrue(bytes.size == 2 + 8 + (48 * 2) + 3)
   }
+
+  @Test
+  fun `beauty filter brightens and smooths noisy skin while preserving dark edges`() {
+    val width = 24
+    val height = 24
+    val argb = IntArray(width * height)
+
+    fun rgb(r: Int, g: Int, b: Int): Int =
+      (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+
+    // Left 16 columns: medium warm skin with fine alternating pore/blemish noise
+    // Right 8 columns: sharp dark hair/eye edge
+    for (y in 0 until height) {
+      for (x in 0 until width) {
+        argb[y * width + x] = if (x < 16) {
+          val isBlemish = ((x + y) % 2 == 0)
+          if (isBlemish) rgb(176, 126, 102) else rgb(198, 152, 122)
+        } else {
+          rgb(20, 18, 18)
+        }
+      }
+    }
+
+    val rawLum = ThermalImageProcessor.computeLuminancePlane(
+      argb = argb,
+      width = width,
+      height = height,
+      brightness = 0f,
+      contrast = 1.0f,
+      densityBias = 0f,
+      beautyFilterEnabled = false,
+    )
+    val beautyLum = ThermalImageProcessor.computeLuminancePlane(
+      argb = argb,
+      width = width,
+      height = height,
+      brightness = 0f,
+      contrast = 1.0f,
+      densityBias = 0f,
+      beautyFilterEnabled = true,
+    )
+
+    // Sample interior skin region (avoiding border & dark edge)
+    val rawSkin = mutableListOf<Float>()
+    val beautySkin = mutableListOf<Float>()
+    for (y in 4 until 20) {
+      for (x in 3 until 12) {
+        rawSkin.add(rawLum[y * width + x])
+        beautySkin.add(beautyLum[y * width + x])
+      }
+    }
+
+    val rawMean = rawSkin.average()
+    val beautyMean = beautySkin.average()
+    val rawVar = rawSkin.map { (it - rawMean) * (it - rawMean) }.average()
+    val beautyVar = beautySkin.map { (it - beautyMean) * (it - beautyMean) }.average()
+
+    // 1. Skin should be noticeably whiter/brighter (+20 luminance or more)
+    assertTrue(
+      "Expected beauty filter to brighten skin (raw=$rawMean, beauty=$beautyMean)",
+      beautyMean > rawMean + 20.0,
+    )
+    // 2. Fine pore/blemish variance should drop dramatically (much smoother skin)
+    assertTrue(
+      "Expected beauty filter to smooth skin noise (rawVar=$rawVar, beautyVar=$beautyVar)",
+      beautyVar < rawVar * 0.35,
+    )
+    // 3. Sharp dark region (hair/eyes) remains anchored dark and crisp
+    val darkPixel = beautyLum[12 * width + 20]
+    assertTrue(
+      "Expected dark feature to remain crisp black (darkPixel=$darkPixel)",
+      darkPixel < 30f,
+    )
+  }
 }

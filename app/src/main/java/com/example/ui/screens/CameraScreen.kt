@@ -49,8 +49,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Crop32
+import androidx.compose.material.icons.rounded.FaceRetouchingNatural
+import androidx.compose.material.icons.rounded.FaceRetouchingOff
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
@@ -115,6 +118,7 @@ fun CameraScreen(
   onToggleCameraLens: () -> Unit,
   onToggleAspect: () -> Unit,
   onAutoSaveOriginalChange: (Boolean) -> Unit,
+  onToggleBeautyFilter: () -> Unit,
   onTogglePaperWidth: () -> Unit,
   onOpenSettings: () -> Unit,
   onCaptureStarted: () -> Unit,
@@ -356,6 +360,52 @@ fun CameraScreen(
               }
             }
 
+            // Subtle luminous preview hint & active pill when Smooth/Bright Skin filter is ON
+            androidx.compose.animation.AnimatedVisibility(
+              visible = cameraState.beautyFilterEnabled,
+              enter = fadeIn(tween(180)),
+              exit = fadeOut(tween(180)),
+            ) {
+              Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.09f)),
+                )
+                Surface(
+                  modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .testTag("beauty_filter_active_badge"),
+                  color = CarbonBlack.copy(alpha = 0.72f),
+                  shape = RoundedCornerShape(50),
+                  border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    ThermalOrange.copy(alpha = 0.7f),
+                  ),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.AutoAwesome,
+                      contentDescription = null,
+                      tint = ThermalOrange,
+                      modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                      text = stringResource(R.string.beauty_filter_active_badge),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = Color.White,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+            }
+
             // Shutter flash feedback
             androidx.compose.animation.AnimatedVisibility(
               visible = showFlashEffect,
@@ -476,7 +526,7 @@ fun CameraScreen(
         )
       }
 
-      // Bottom Bar: Switch Camera, Shutter, Gallery Picker, Quick Paper Toggle (58mm / 80mm)
+      // Bottom Bar: [Switch Camera, Beauty Filter], Shutter, [Gallery Picker, Quick Paper Toggle]
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -484,21 +534,33 @@ fun CameraScreen(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        IconButton(
-          onClick = onToggleCameraLens,
-          enabled = hasCameraPermission && !cameraState.isCapturing,
-          modifier = Modifier
-            .size(52.dp)
-            .clip(CircleShape)
-            .background(CharcoalElevated)
-            .border(1.dp, CharcoalBorder, CircleShape)
-            .testTag("switch_camera_button"),
+        // Left group: Switch Camera + Smooth/Bright Skin Filter (immediately left of Shutter)
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.Cameraswitch,
-            contentDescription = stringResource(R.string.cd_switch_camera),
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(25.dp),
+          IconButton(
+            onClick = onToggleCameraLens,
+            enabled = hasCameraPermission && !cameraState.isCapturing,
+            modifier = Modifier
+              .size(48.dp)
+              .clip(CircleShape)
+              .background(CharcoalElevated)
+              .border(1.dp, CharcoalBorder, CircleShape)
+              .testTag("switch_camera_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Cameraswitch,
+              contentDescription = stringResource(R.string.cd_switch_camera),
+              tint = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(23.dp),
+            )
+          }
+
+          BeautyFilterToggleButton(
+            enabled = cameraState.beautyFilterEnabled,
+            interactive = !cameraState.isCapturing,
+            onToggle = onToggleBeautyFilter,
           )
         }
 
@@ -509,7 +571,7 @@ fun CameraScreen(
         )
         Box(
           modifier = Modifier
-            .size(78.dp)
+            .size(74.dp)
             .scale(shutterScale)
             .clip(CircleShape)
             .border(4.dp, Color.White, CircleShape)
@@ -542,14 +604,14 @@ fun CameraScreen(
             imageVector = Icons.Rounded.PhotoCamera,
             contentDescription = stringResource(R.string.cd_shutter),
             tint = Color.White,
-            modifier = Modifier.size(29.dp),
+            modifier = Modifier.size(28.dp),
           )
         }
 
         // Right group: Gallery Picker (right of Shutter) + Quick Paper Toggle (58mm / 80mm)
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           IconButton(
             onClick = {
@@ -559,7 +621,7 @@ fun CameraScreen(
             },
             enabled = !cameraState.isCapturing,
             modifier = Modifier
-              .size(50.dp)
+              .size(48.dp)
               .clip(CircleShape)
               .background(CharcoalElevated)
               .border(1.dp, CharcoalBorder, CircleShape)
@@ -569,7 +631,7 @@ fun CameraScreen(
               imageVector = Icons.Rounded.PhotoLibrary,
               contentDescription = stringResource(R.string.cd_pick_gallery),
               tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(23.dp),
+              modifier = Modifier.size(22.dp),
             )
           }
 
@@ -584,7 +646,7 @@ fun CameraScreen(
             border = androidx.compose.foundation.BorderStroke(1.dp, ThermalOrange.copy(alpha = 0.65f)),
           ) {
             Column(
-              modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+              modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
               Row(
@@ -615,6 +677,80 @@ fun CameraScreen(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun BeautyFilterToggleButton(
+  enabled: Boolean,
+  interactive: Boolean,
+  onToggle: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val cd = stringResource(R.string.cd_beauty_filter)
+  val stateDesc = stringResource(
+    if (enabled) R.string.beauty_filter_state_on else R.string.beauty_filter_state_off,
+  )
+  val containerColor by animateColorAsState(
+    targetValue = if (enabled) MaterialTheme.colorScheme.primaryContainer else CharcoalElevated,
+    label = "beauty_filter_bg",
+  )
+  val borderColor by animateColorAsState(
+    targetValue = if (enabled) ThermalOrange else CharcoalBorder,
+    label = "beauty_filter_border",
+  )
+  val iconTint by animateColorAsState(
+    targetValue = if (enabled) ThermalOrange else MaterialTheme.colorScheme.onSurface,
+    label = "beauty_filter_icon",
+  )
+  val buttonScale by animateFloatAsState(
+    targetValue = if (enabled) 1.04f else 1f,
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    label = "beauty_filter_scale",
+  )
+
+  Box(
+    modifier = modifier
+      .size(48.dp)
+      .scale(buttonScale)
+      .semantics(mergeDescendants = true) {
+        contentDescription = cd
+        stateDescription = stateDesc
+      }
+      .clip(CircleShape)
+      .background(containerColor)
+      .border(if (enabled) 1.5.dp else 1.dp, borderColor, CircleShape)
+      .toggleable(
+        value = enabled,
+        enabled = interactive,
+        role = Role.Switch,
+        onValueChange = { onToggle() },
+      )
+      .testTag("beauty_filter_button"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(
+      imageVector = if (enabled) {
+        Icons.Rounded.FaceRetouchingNatural
+      } else {
+        Icons.Rounded.FaceRetouchingOff
+      },
+      contentDescription = null,
+      tint = iconTint,
+      modifier = Modifier.size(22.dp),
+    )
+
+    if (enabled) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .offset(x = (-7).dp, y = 7.dp)
+          .size(7.dp)
+          .clip(CircleShape)
+          .background(ThermalOrange)
+          .border(1.dp, Color.White, CircleShape),
+      )
     }
   }
 }

@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
               onToggleCameraLens = viewModel::toggleCameraLens,
               onToggleAspect = viewModel::toggleCaptureAspect,
               onAutoSaveOriginalChange = viewModel::setAutoSaveOriginal,
+              onToggleBeautyFilter = viewModel::toggleBeautyFilter,
               onTogglePaperWidth = viewModel::togglePaperWidthQuick,
               onOpenSettings = {
                 viewModel.resetPrintJobState()
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.clearPreviewMemory()
                 navController.popBackStack()
               },
+              onBeautyFilterToggle = viewModel::setPreviewBeautyFilter,
               onBrightnessChange = viewModel::updateBrightness,
               onContrastChange = viewModel::updateContrast,
               onTimestampToggle = viewModel::toggleTimestamp,
