@@ -54,8 +54,11 @@ class ThermalImageAndEscPosTest {
     assertEquals(4.toByte(), bytes[8])
     assertEquals(0.toByte(), bytes[9])
 
-    // Ends with ESC d 3 then GS V 66 0
+    // Ends with ESC J 80 (1cm margin), ESC d 3, then GS V 66 0
     val n = bytes.size
+    assertEquals(0x1B.toByte(), bytes[n - 10])
+    assertEquals(0x4A.toByte(), bytes[n - 9])
+    assertEquals(80.toByte(), bytes[n - 8])
     assertEquals(0x1B.toByte(), bytes[n - 7])
     assertEquals(0x64.toByte(), bytes[n - 6])
     assertEquals(3.toByte(), bytes[n - 5])
@@ -68,10 +71,11 @@ class ThermalImageAndEscPosTest {
   @Test
   fun `encodeRasterPrintJob omits auto-cut for 58mm paper even if requested`() {
     val width = PaperWidth.MM_58.dotWidth // 384 dots = 48 bytes/row
+    val height = 2
     val raster = MonochromeRaster(
       width = width,
-      height = 2,
-      packedBytes = ByteArray((width / 8) * 2),
+      height = height,
+      packedBytes = ByteArray((width / 8) * height),
     )
 
     val bytes = EscPosEncoder.encodeRasterPrintJob(
@@ -81,13 +85,16 @@ class ThermalImageAndEscPosTest {
       autoCut = true,
     )
 
-    // Ends with ESC d 2 (no GS V 66 0)
+    // Ends with ESC J 80 (1cm margin) then ESC d 2 (no GS V 66 0)
     val n = bytes.size
+    assertEquals(0x1B.toByte(), bytes[n - 6])
+    assertEquals(0x4A.toByte(), bytes[n - 5])
+    assertEquals(80.toByte(), bytes[n - 4])
     assertEquals(0x1B.toByte(), bytes[n - 3])
     assertEquals(0x64.toByte(), bytes[n - 2])
     assertEquals(2.toByte(), bytes[n - 1])
     assertFalse(bytes.size >= 4 && bytes[n - 4] == 0x1D.toByte() && bytes[n - 3] == 0x56.toByte())
-    assertTrue(bytes.size == 2 + 8 + (48 * 2) + 3)
+    assertTrue(bytes.size == 2 + 8 + (48 * 2) + 3 + 3)
   }
 
   @Test

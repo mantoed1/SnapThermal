@@ -12,11 +12,15 @@ object EscPosEncoder {
 
   private const val MAX_ROWS_PER_BAND = 200
 
+  /** 1.0 cm blank bottom margin on standard 203 DPI (8 dots/mm) thermal printers. */
+  const val DEFAULT_BOTTOM_MARGIN_DOTS = 80
+
   fun encodeRasterPrintJob(
     raster: MonochromeRaster,
     paperWidth: PaperWidth,
     feedLines: Int,
     autoCut: Boolean,
+    extraBottomMarginDots: Int = DEFAULT_BOTTOM_MARGIN_DOTS,
   ): ByteArray {
     val out = ByteArrayOutputStream()
 
@@ -43,13 +47,19 @@ object EscPosEncoder {
       currentRow += bandHeight
     }
 
-    // 3. ESC d n - Feed paper lines after print so user can tear cleanly
+    // 3. ESC J n - Add extra blank bottom margin (default 80 dots = ~1.0 cm at 203 DPI)
+    val clampedMarginDots = extraBottomMarginDots.coerceIn(0, 255)
+    if (clampedMarginDots > 0) {
+      out.write(byteArrayOf(0x1B, 0x4A, clampedMarginDots.toByte()))
+    }
+
+    // 4. ESC d n - Feed paper lines after print so user can tear cleanly
     val clampedFeed = feedLines.coerceIn(0, 5)
     if (clampedFeed > 0) {
       out.write(byteArrayOf(0x1B, 0x64, clampedFeed.toByte()))
     }
 
-    // 4. GS V 66 0 - Auto-cut command (80mm cutters only)
+    // 5. GS V 66 0 - Auto-cut command (80mm cutters only)
     if (paperWidth == PaperWidth.MM_80 && autoCut) {
       out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00))
     }
