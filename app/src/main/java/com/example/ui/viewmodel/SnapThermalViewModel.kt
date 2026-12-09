@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.data.model.CaptureAspect
+import com.example.data.model.CaptureTimer
 import com.example.data.model.ConnectionType
 import com.example.data.model.DitheringMode
 import com.example.data.model.FlashMode
@@ -89,16 +90,141 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
   private var capturedTimestampMillis: Long = 0L
   private var renderJob: Job? = null
 
+  // Persistent printer auto-reconnect coordination
+  private var latestPersistedSettings: PrinterSettings? = null
+  private var hasAttemptedStartupReconnect: Boolean = false
+  private var userManuallyDisconnected: Boolean = false
+  private var reconnectJob: Job? = null
+
   init {
     viewModelScope.launch {
-      settings.collect { currentSettings ->
+      settingsRepository.settingsFlow.collect { currentSettings ->
+        val previous = latestPersistedSettings
+        latestPersistedSettings = currentSettings
         printerManager.refreshDevices(currentSettings.connectionType)
-        // Re-render preview if paper width, dithering mode, or density changes while in preview
-        if (sourceWorkingBitmap != null) {
+
+        if (!hasAttemptedStartupReconnect) {
+          hasAttemptedStartupReconnect = true
+          if (currentSettings.selectedDeviceId != null && currentSettings.selectedDeviceName != null) {
+            attemptAutoReconnect(currentSettings, allowRetryDelay = true)
+          }
+        }
+
+        val renderConfigChanged = previous == null ||
+          previous.paperWidth != currentSettings.paperWidth ||
+          previous.ditheringMode != currentSettings.ditheringMode ||
+          previous.printDensity != currentSettings.printDensity
+        if (sourceWorkingBitmap != null && renderConfigChanged) {
           schedulePreviewRender()
         }
       }
     }
+
+    // Persist printer atomically whenever a connection genuinely succeeds (including async USB grant)
+    viewModelScope.launch {
+      printerManager.connectionState.collect { state ->
+        if (state is PrinterConnectionState.Connected) {
+          val dev = state.device
+          val current = latestPersistedSettings
+          val needsSave = current == null ||
+            current.connectionType != dev.connectionType ||
+            !current.selectedDeviceId.equals(dev.id, ignoreCase = true) ||
+            current.selectedDeviceName != dev.name
+          if (needsSave) {
+            settingsRepository.saveConnectedPrinter(
+              type = dev.connectionType,
+              id = dev.id,
+              name = dev.name,
+            )
+          }
+        }
+      }
+    }
+
+    // Reconnect automatically if the user turns Bluetooth ON while the app is open
+    viewModelScope.launch {
+      printerManager.bluetoothTurnedOn.collect {
+        if (!userManuallyDisconnected) {
+          attemptAutoReconnect(latestPersistedSettings, allowRetryDelay = true)
+        }
+      }
+    }
+  }
+
+  fun onAppResumed() {
+    val persisted = latestPersistedSettings ?: return
+    printerManager.refreshDevices(persisted.connectionType)
+    if (hasAttemptedStartupReconnect &&
+      !userManuallyDisconnected &&
+      connectionState.value is PrinterConnectionState.Disconnected &&
+      persisted.selectedDeviceId != null &&
+      persisted.selectedDeviceName != null
+    ) {
+      attemptAutoReconnect(persisted, allowRetryDelay = false)
+    }
+  }
+
+  private fun attemptAutoReconnect(
+    persisted: PrinterSettings?,
+    allowRetryDelay: Boolean,
+  ) {
+    if (persisted == null || userManuallyDisconnected) return
+    val savedId = persisted.selectedDeviceId ?: return
+    val savedName = persisted.selectedDeviceName ?: return
+    if (reconnectJob?.isActive == true) return
+    val currentConn = connectionState.value
+    if (currentConn is PrinterConnectionState.Connected || currentConn is PrinterConnectionState.Connecting) {
+      return
+    }
+    if (persisted.connectionType == ConnectionType.BLUETOOTH &&
+      (!printerManager.hasBluetoothConnectPermission() || !printerManager.isBluetoothEnabled())
+    ) {
+      return
+    }
+
+    reconnectJob = viewModelScope.launch {
+      printerManager.refreshDevices(persisted.connectionType)
+      val device = printerManager.buildSavedPrinterDevice(
+        connectionType = persisted.connectionType,
+        id = savedId,
+        savedName = savedName,
+      )
+      val firstAttempt = printerManager.connect(device, silentOnFailure = true)
+      if (firstAttempt.isFailure &&
+        allowRetryDelay &&
+        persisted.connectionType == ConnectionType.BLUETOOTH &&
+        !userManuallyDisconnected &&
+        printerManager.isBluetoothEnabled() &&
+        printerManager.isDeviceBonded(savedId)
+      ) {
+        // After an app end-task/force-stop, some thermal printers need ~1s to release the old SPP socket
+        delay(1200L)
+        if (!userManuallyDisconnected && connectionState.value is PrinterConnectionState.Disconnected) {
+          printerManager.connect(device, silentOnFailure = true)
+        }
+      }
+    }
+  }
+
+  private suspend fun ensureConnectedToSavedPrinter(currentSettings: PrinterSettings): Boolean {
+    if (connectionState.value is PrinterConnectionState.Connected) return true
+    if (userManuallyDisconnected) return false
+    val savedId = currentSettings.selectedDeviceId ?: return false
+    val savedName = currentSettings.selectedDeviceName ?: return false
+
+    // Wait for any in-flight startup reconnect attempt instead of competing for the socket
+    val activeJob = reconnectJob
+    if (activeJob != null && activeJob.isActive) {
+      activeJob.join()
+      if (connectionState.value is PrinterConnectionState.Connected) return true
+    }
+
+    val device = printerManager.buildSavedPrinterDevice(
+      connectionType = currentSettings.connectionType,
+      id = savedId,
+      savedName = savedName,
+    )
+    return printerManager.connect(device, silentOnFailure = true).isSuccess
   }
 
   fun cycleFlashMode() {
@@ -519,16 +645,29 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
 
   fun printCurrentPhoto() {
     val raster = currentRaster ?: return
-    val currentSettings = settings.value
-    val connState = connectionState.value
-
-    if (connState !is PrinterConnectionState.Connected) {
-      printerManager.refreshDevices(currentSettings.connectionType)
-      _previewState.update { it.copy(showQuickPrinterSheet = true) }
-      return
-    }
+    val currentSettings = latestPersistedSettings ?: settings.value
 
     viewModelScope.launch {
+      if (connectionState.value !is PrinterConnectionState.Connected) {
+        val hasSaved = currentSettings.selectedDeviceId != null &&
+          currentSettings.selectedDeviceName != null &&
+          !userManuallyDisconnected
+        if (hasSaved) {
+          _printJobState.value = PrintJobState.Printing
+          val reconnected = ensureConnectedToSavedPrinter(currentSettings)
+          if (!reconnected) {
+            _printJobState.value = PrintJobState.Idle
+            printerManager.refreshDevices(currentSettings.connectionType)
+            _previewState.update { it.copy(showQuickPrinterSheet = true) }
+            return@launch
+          }
+        } else {
+          printerManager.refreshDevices(currentSettings.connectionType)
+          _previewState.update { it.copy(showQuickPrinterSheet = true) }
+          return@launch
+        }
+      }
+
       _printJobState.value = PrintJobState.Printing
       val escPosBytes = withContext(Dispatchers.Default) {
         EscPosEncoder.encodeRasterPrintJob(
@@ -554,13 +693,28 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
   }
 
   fun printTestPage() {
-    val currentSettings = settings.value
-    if (connectionState.value !is PrinterConnectionState.Connected) {
-      _printJobState.value = PrintJobState.Error("Hubungkan printer terlebih dahulu untuk Uji Cetak")
-      return
-    }
+    val currentSettings = latestPersistedSettings ?: settings.value
 
     viewModelScope.launch {
+      if (connectionState.value !is PrinterConnectionState.Connected) {
+        val hasSaved = currentSettings.selectedDeviceId != null &&
+          currentSettings.selectedDeviceName != null &&
+          !userManuallyDisconnected
+        if (hasSaved) {
+          _printJobState.value = PrintJobState.Printing
+          val reconnected = ensureConnectedToSavedPrinter(currentSettings)
+          if (!reconnected) {
+            _printJobState.value = PrintJobState.Error(
+              "Gagal menyambung otomatis ke ${currentSettings.selectedDeviceName}. Pastikan printer menyala & Bluetooth aktif.",
+            )
+            return@launch
+          }
+        } else {
+          _printJobState.value = PrintJobState.Error("Hubungkan printer terlebih dahulu untuk Uji Cetak")
+          return@launch
+        }
+      }
+
       _printJobState.value = PrintJobState.Printing
       val escPosBytes = withContext(Dispatchers.Default) {
         val raster = ThermalImageProcessor.buildTestPrintRaster(currentSettings)
@@ -602,20 +756,55 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
   }
 
   fun connectToDevice(device: PrinterDevice, printPhotoAfterConnect: Boolean = false) {
+    reconnectJob?.cancel()
+    userManuallyDisconnected = false
     viewModelScope.launch {
-      settingsRepository.updateConnectionType(device.connectionType)
-      settingsRepository.updateSelectedPrinter(device.id, device.name)
-      val result = printerManager.connect(device)
-      if (result.isSuccess && printPhotoAfterConnect) {
-        _previewState.update { it.copy(showQuickPrinterSheet = false) }
-        printCurrentPhoto()
+      val result = printerManager.connect(device, silentOnFailure = false)
+      if (result.isSuccess) {
+        settingsRepository.saveConnectedPrinter(
+          type = device.connectionType,
+          id = device.id,
+          name = device.name,
+        )
+        if (printPhotoAfterConnect) {
+          _previewState.update { it.copy(showQuickPrinterSheet = false) }
+          printCurrentPhoto()
+        }
       }
     }
   }
 
+  fun reconnectSavedPrinter() {
+    val current = latestPersistedSettings ?: settings.value
+    val savedId = current.selectedDeviceId ?: return
+    val savedName = current.selectedDeviceName ?: return
+    reconnectJob?.cancel()
+    userManuallyDisconnected = false
+    viewModelScope.launch {
+      printerManager.refreshDevices(current.connectionType)
+      val device = printerManager.buildSavedPrinterDevice(
+        connectionType = current.connectionType,
+        id = savedId,
+        savedName = savedName,
+      )
+      printerManager.connect(device, silentOnFailure = false)
+    }
+  }
+
   fun disconnectPrinter() {
+    reconnectJob?.cancel()
+    userManuallyDisconnected = true
     viewModelScope.launch {
       printerManager.disconnect()
+    }
+  }
+
+  fun forgetSavedPrinter() {
+    reconnectJob?.cancel()
+    userManuallyDisconnected = true
+    viewModelScope.launch {
+      printerManager.disconnect()
+      settingsRepository.clearSavedPrinter()
     }
   }
 
@@ -635,7 +824,23 @@ class SnapThermalViewModel(application: Application) : AndroidViewModel(applicat
     viewModelScope.launch { settingsRepository.updateAutoCut(enabled) }
   }
 
+  fun setCaptureTimer(timer: CaptureTimer) {
+    viewModelScope.launch { settingsRepository.updateCaptureTimer(timer) }
+  }
+
+  fun cycleCaptureTimer() {
+    val current = (latestPersistedSettings ?: settings.value).captureTimer
+    val next = when (current) {
+      CaptureTimer.OFF -> CaptureTimer.SEC_3
+      CaptureTimer.SEC_3 -> CaptureTimer.SEC_5
+      CaptureTimer.SEC_5 -> CaptureTimer.SEC_10
+      CaptureTimer.SEC_10 -> CaptureTimer.OFF
+    }
+    setCaptureTimer(next)
+  }
+
   override fun onCleared() {
+    reconnectJob?.cancel()
     renderJob?.cancel()
     sourceWorkingBitmap?.recycle()
     sourceWorkingBitmap = null

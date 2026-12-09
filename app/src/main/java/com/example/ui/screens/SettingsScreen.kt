@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,9 +65,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.model.CaptureTimer
 import com.example.data.model.ConnectionType
 import com.example.data.model.DitheringMode
 import com.example.data.model.PaperWidth
@@ -96,11 +100,14 @@ fun SettingsScreen(
   onScanPrinters: () -> Unit,
   onConnectDevice: (PrinterDevice) -> Unit,
   onDisconnectPrinter: () -> Unit,
+  onReconnectSavedPrinter: () -> Unit,
+  onForgetSavedPrinter: () -> Unit,
   onSelectPaperWidth: (PaperWidth) -> Unit,
   onSelectDitheringMode: (DitheringMode) -> Unit,
   onSelectPrintDensity: (PrintDensity) -> Unit,
   onFeedLinesChange: (Int) -> Unit,
   onAutoCutChange: (Boolean) -> Unit,
+  onSelectCaptureTimer: (CaptureTimer) -> Unit,
   onTestPrint: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -131,6 +138,9 @@ fun SettingsScreen(
     hasBtPermissions = result.values.all { it }
     if (hasBtPermissions) {
       onScanPrinters()
+      if (settings.selectedDeviceId != null) {
+        onReconnectSavedPrinter()
+      }
     }
   }
 
@@ -276,9 +286,92 @@ fun SettingsScreen(
               if (connectionState is PrinterConnectionState.Connected) {
                 TextButton(
                   onClick = onDisconnectPrinter,
-                  modifier = Modifier.minimumInteractiveComponentSize(),
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("disconnect_printer_button"),
                 ) {
-                  Text("Putuskan", color = MaterialTheme.colorScheme.error)
+                  Text(
+                    text = stringResource(R.string.disconnect_printer),
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                }
+              }
+            }
+
+            // Saved printer banner (persisted in local DataStore for automatic reconnect)
+            val savedId = settings.selectedDeviceId
+            val savedName = settings.selectedDeviceName
+            if (savedId != null && savedName != null) {
+              val isSavedConnected =
+                (connectionState as? PrinterConnectionState.Connected)?.device?.id
+                  .equals(savedId, ignoreCase = true)
+              val isSavedConnecting = connectionState is PrinterConnectionState.Connecting
+              Surface(
+                color = CharcoalElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                  1.dp,
+                  if (isSavedConnected) StatusConnected.copy(alpha = 0.6f) else ThermalOrange.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("saved_printer_banner"),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(
+                    modifier = Modifier
+                      .weight(1f)
+                      .padding(end = 8.dp),
+                  ) {
+                    Text(
+                      text = stringResource(R.string.saved_printer_label, savedName),
+                      style = MaterialTheme.typography.labelLarge,
+                      color = if (isSavedConnected) StatusConnected else MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = stringResource(R.string.saved_printer_auto_hint),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!isSavedConnected && !isSavedConnecting) {
+                      TextButton(
+                        onClick = onReconnectSavedPrinter,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                          .minimumInteractiveComponentSize()
+                          .testTag("reconnect_saved_printer_button"),
+                      ) {
+                        Text(
+                          text = stringResource(R.string.reconnect_printer),
+                          color = ThermalOrange,
+                          style = MaterialTheme.typography.labelMedium,
+                        )
+                      }
+                    }
+                    TextButton(
+                      onClick = onForgetSavedPrinter,
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("forget_saved_printer_button"),
+                    ) {
+                      Text(
+                        text = stringResource(R.string.forget_printer),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                      )
+                    }
+                  }
                 }
               }
             }
@@ -314,7 +407,67 @@ fun SettingsScreen(
           }
         }
 
-        // Section 2: Paper Width (58mm / 80mm)
+        // Section 2: Camera Timer (Off / 3s / 5s / 10s)
+        SettingsSectionCard(title = stringResource(R.string.section_camera)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Timer,
+              contentDescription = null,
+              tint = ThermalOrange,
+              modifier = Modifier.size(18.dp),
+            )
+            Column {
+              Text(
+                text = stringResource(R.string.timer_setting_label),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = stringResource(R.string.timer_setting_desc),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            listOf(
+              CaptureTimer.OFF to R.string.timer_off,
+              CaptureTimer.SEC_3 to R.string.timer_3s,
+              CaptureTimer.SEC_5 to R.string.timer_5s,
+              CaptureTimer.SEC_10 to R.string.timer_10s,
+            ).forEach { (timerOption, labelRes) ->
+              FilterChip(
+                selected = settings.captureTimer == timerOption,
+                onClick = { onSelectCaptureTimer(timerOption) },
+                label = {
+                  Text(
+                    text = stringResource(labelRes),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                  )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                  selectedLabelColor = ThermalOrange,
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .minimumInteractiveComponentSize()
+                  .testTag("timer_option_${timerOption.seconds}"),
+              )
+            }
+          }
+        }
+
+        // Section 3: Paper Width (58mm / 80mm)
         SettingsSectionCard(title = stringResource(R.string.section_paper)) {
           PaperOptionRow(
             title = stringResource(R.string.paper_58_title),

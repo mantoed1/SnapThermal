@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.CaptureTimer
 import com.example.data.model.ConnectionType
 import com.example.data.model.DitheringMode
 import com.example.data.model.PaperWidth
@@ -31,6 +32,7 @@ class PrinterSettingsRepository(private val context: Context) {
     val PRINT_DENSITY = stringPreferencesKey("print_density")
     val FEED_LINES = intPreferencesKey("feed_lines")
     val AUTO_CUT = booleanPreferencesKey("auto_cut")
+    val CAPTURE_TIMER = stringPreferencesKey("capture_timer")
   }
 
   val settingsFlow: Flow<PrinterSettings> = context.printerDataStore.data.map { prefs ->
@@ -51,11 +53,33 @@ class PrinterSettingsRepository(private val context: Context) {
       } ?: PrintDensity.MEDIUM,
       feedLines = (prefs[Keys.FEED_LINES] ?: 3).coerceIn(0, 5),
       autoCut = prefs[Keys.AUTO_CUT] ?: false,
+      captureTimer = prefs[Keys.CAPTURE_TIMER]?.let {
+        runCatching { CaptureTimer.valueOf(it) }.getOrNull()
+      } ?: CaptureTimer.OFF,
     )
   }
 
   suspend fun updateConnectionType(type: ConnectionType) {
     context.printerDataStore.edit { it[Keys.CONNECTION_TYPE] = type.name }
+  }
+
+  suspend fun saveConnectedPrinter(
+    type: ConnectionType,
+    id: String,
+    name: String,
+  ) {
+    context.printerDataStore.edit { prefs ->
+      prefs[Keys.CONNECTION_TYPE] = type.name
+      prefs[Keys.DEVICE_ID] = id
+      prefs[Keys.DEVICE_NAME] = name
+    }
+  }
+
+  suspend fun clearSavedPrinter() {
+    context.printerDataStore.edit { prefs ->
+      prefs.remove(Keys.DEVICE_ID)
+      prefs.remove(Keys.DEVICE_NAME)
+    }
   }
 
   suspend fun updateSelectedPrinter(id: String?, name: String?) {
@@ -93,5 +117,9 @@ class PrinterSettingsRepository(private val context: Context) {
 
   suspend fun updateAutoCut(enabled: Boolean) {
     context.printerDataStore.edit { it[Keys.AUTO_CUT] = enabled }
+  }
+
+  suspend fun updateCaptureTimer(timer: CaptureTimer) {
+    context.printerDataStore.edit { it[Keys.CAPTURE_TIMER] = timer.name }
   }
 }

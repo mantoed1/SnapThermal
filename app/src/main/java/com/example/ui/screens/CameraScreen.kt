@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.MotionEvent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,7 +17,11 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -24,6 +29,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +59,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Crop32
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FaceRetouchingOff
@@ -61,6 +70,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,21 +93,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.data.model.CaptureTimer
 import com.example.data.model.FlashMode
 import com.example.data.model.PrinterConnectionState
 import com.example.data.model.PrinterSettings
@@ -108,6 +127,7 @@ import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ThermalOrange
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun CameraScreen(
@@ -117,6 +137,7 @@ fun CameraScreen(
   onCycleFlash: () -> Unit,
   onToggleCameraLens: () -> Unit,
   onToggleAspect: () -> Unit,
+  onCycleTimer: () -> Unit,
   onAutoSaveOriginalChange: (Boolean) -> Unit,
   onToggleBeautyFilter: () -> Unit,
   onTogglePaperWidth: () -> Unit,
@@ -161,6 +182,13 @@ fun CameraScreen(
   var activeCamera by remember { mutableStateOf<Camera?>(null) }
   var focusPoint by remember { mutableStateOf<Offset?>(null) }
   var showFlashEffect by remember { mutableStateOf(false) }
+  var countdownSeconds by remember { mutableStateOf<Int?>(null) }
+  val isCountingDown = countdownSeconds != null
+  val haptic = LocalHapticFeedback.current
+
+  BackHandler(enabled = isCountingDown) {
+    countdownSeconds = null
+  }
 
   LaunchedEffect(focusPoint) {
     if (focusPoint != null) {
@@ -177,6 +205,40 @@ fun CameraScreen(
   }
 
   val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
+  fun triggerImmediateCapture() {
+    val capture = imageCapture ?: return
+    showFlashEffect = true
+    onCaptureStarted()
+    capture.takePicture(
+      mainExecutor,
+      object : ImageCapture.OnImageCapturedCallback() {
+        override fun onCaptureSuccess(image: ImageProxy) {
+          onImageCaptured(image)
+        }
+
+        override fun onError(exception: ImageCaptureException) {
+          onCaptureError(
+            exception.localizedMessage ?: "Gagal mengambil gambar kamera",
+          )
+        }
+      },
+    )
+  }
+
+  LaunchedEffect(isCountingDown) {
+    if (!isCountingDown) return@LaunchedEffect
+    var remaining = countdownSeconds ?: return@LaunchedEffect
+    while (remaining > 0) {
+      countdownSeconds = remaining
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      delay(1000L)
+      remaining -= 1
+    }
+    countdownSeconds = null
+    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    triggerImmediateCapture()
+  }
 
   Box(
     modifier = modifier
@@ -250,7 +312,10 @@ fun CameraScreen(
         )
 
         IconButton(
-          onClick = onOpenSettings,
+          onClick = {
+            countdownSeconds = null
+            onOpenSettings()
+          },
           modifier = Modifier
             .size(48.dp)
             .clip(CircleShape)
@@ -275,7 +340,7 @@ fun CameraScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
       ) {
-        // Auto-Save Original Toggle & Aspect Chip Row
+        // Auto-Save Original Toggle, Quick Timer Chip & Aspect Chip Row
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -288,32 +353,72 @@ fun CameraScreen(
             onCheckedChange = onAutoSaveOriginalChange,
           )
 
-          Surface(
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .clip(RoundedCornerShape(50))
-              .clickable(onClick = onToggleAspect)
-              .testTag("aspect_toggle_button"),
-            color = CharcoalSurface,
-            shape = RoundedCornerShape(50),
-            border = androidx.compose.foundation.BorderStroke(1.dp, CharcoalBorder),
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
+            val timerActive = settings.captureTimer != CaptureTimer.OFF
+            Surface(
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = !isCountingDown && !cameraState.isCapturing, onClick = onCycleTimer)
+                .testTag("camera_timer_chip"),
+              color = if (timerActive) MaterialTheme.colorScheme.primaryContainer else CharcoalSurface,
+              shape = RoundedCornerShape(50),
+              border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                if (timerActive) ThermalOrange.copy(alpha = 0.75f) else CharcoalBorder,
+              ),
             ) {
-              Icon(
-                imageVector = Icons.Rounded.Crop32,
-                contentDescription = "Rasio Frame",
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(14.dp),
-              )
-              Text(
-                text = cameraState.aspect.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = if (timerActive) Icons.Rounded.Timer else Icons.Rounded.TimerOff,
+                  contentDescription = stringResource(R.string.cd_timer_toggle),
+                  tint = if (timerActive) ThermalOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(14.dp),
+                )
+                Text(
+                  text = settings.captureTimer.shortLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (timerActive) ThermalOrange else MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                )
+              }
+            }
+
+            Surface(
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = !isCountingDown && !cameraState.isCapturing, onClick = onToggleAspect)
+                .testTag("aspect_toggle_button"),
+              color = CharcoalSurface,
+              shape = RoundedCornerShape(50),
+              border = androidx.compose.foundation.BorderStroke(1.dp, CharcoalBorder),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Crop32,
+                  contentDescription = "Rasio Frame",
+                  tint = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.size(14.dp),
+                )
+                Text(
+                  text = cameraState.aspect.label,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                )
+              }
             }
           }
         }
@@ -404,6 +509,22 @@ fun CameraScreen(
                   }
                 }
               }
+            }
+
+            // Animated Per-Second Self-Timer Countdown Overlay
+            var lastCountdownDigit by remember { mutableStateOf(3) }
+            if (countdownSeconds != null) {
+              lastCountdownDigit = countdownSeconds!!
+            }
+            androidx.compose.animation.AnimatedVisibility(
+              visible = isCountingDown,
+              enter = fadeIn(tween(140)),
+              exit = fadeOut(tween(140)),
+            ) {
+              CountdownOverlay(
+                seconds = countdownSeconds ?: lastCountdownDigit,
+                onCancel = { countdownSeconds = null },
+              )
             }
 
             // Shutter flash feedback
@@ -541,7 +662,7 @@ fun CameraScreen(
         ) {
           IconButton(
             onClick = onToggleCameraLens,
-            enabled = hasCameraPermission && !cameraState.isCapturing,
+            enabled = hasCameraPermission && !cameraState.isCapturing && !isCountingDown,
             modifier = Modifier
               .size(48.dp)
               .clip(CircleShape)
@@ -559,50 +680,52 @@ fun CameraScreen(
 
           BeautyFilterToggleButton(
             enabled = cameraState.beautyFilterEnabled,
-            interactive = !cameraState.isCapturing,
+            interactive = !cameraState.isCapturing && !isCountingDown,
             onToggle = onToggleBeautyFilter,
           )
         }
 
-        // Tactile Double-Ring Shutter Button
+        // Tactile Double-Ring Shutter Button (morphs into Cancel button during countdown)
         val shutterScale by animateFloatAsState(
-          targetValue = if (cameraState.isCapturing) 0.90f else 1f,
+          targetValue = if (cameraState.isCapturing) 0.90f else if (isCountingDown) 0.95f else 1f,
           label = "shutter_scale",
+        )
+        val shutterInnerColor by animateColorAsState(
+          targetValue = when {
+            !hasCameraPermission -> CharcoalBorder
+            isCountingDown -> MaterialTheme.colorScheme.error
+            else -> ThermalOrange
+          },
+          label = "shutter_color",
         )
         Box(
           modifier = Modifier
             .size(74.dp)
             .scale(shutterScale)
             .clip(CircleShape)
-            .border(4.dp, Color.White, CircleShape)
+            .border(4.dp, if (isCountingDown) ThermalOrange else Color.White, CircleShape)
             .padding(6.dp)
             .clip(CircleShape)
-            .background(if (hasCameraPermission) ThermalOrange else CharcoalBorder)
+            .background(shutterInnerColor)
             .clickable(enabled = hasCameraPermission && !cameraState.isCapturing) {
-              val capture = imageCapture ?: return@clickable
-              showFlashEffect = true
-              onCaptureStarted()
-              capture.takePicture(
-                mainExecutor,
-                object : ImageCapture.OnImageCapturedCallback() {
-                  override fun onCaptureSuccess(image: ImageProxy) {
-                    onImageCaptured(image)
-                  }
-
-                  override fun onError(exception: ImageCaptureException) {
-                    onCaptureError(
-                      exception.localizedMessage ?: "Gagal mengambil gambar kamera",
-                    )
-                  }
-                },
-              )
+              if (isCountingDown) {
+                countdownSeconds = null
+              } else if (settings.captureTimer.seconds > 0) {
+                if (imageCapture != null) {
+                  countdownSeconds = settings.captureTimer.seconds
+                }
+              } else {
+                triggerImmediateCapture()
+              }
             }
             .testTag("shutter_button"),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = Icons.Rounded.PhotoCamera,
-            contentDescription = stringResource(R.string.cd_shutter),
+            imageVector = if (isCountingDown) Icons.Rounded.Close else Icons.Rounded.PhotoCamera,
+            contentDescription = stringResource(
+              if (isCountingDown) R.string.cd_cancel_timer else R.string.cd_shutter,
+            ),
             tint = Color.White,
             modifier = Modifier.size(28.dp),
           )
@@ -619,7 +742,7 @@ fun CameraScreen(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
               )
             },
-            enabled = !cameraState.isCapturing,
+            enabled = !cameraState.isCapturing && !isCountingDown,
             modifier = Modifier
               .size(48.dp)
               .clip(CircleShape)
@@ -677,6 +800,149 @@ fun CameraScreen(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun CountdownOverlay(
+  seconds: Int,
+  onCancel: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val ringSweep = remember { Animatable(1f) }
+  val pulseProgress = remember { Animatable(0f) }
+  val isFinalSecond = seconds == 1
+
+  LaunchedEffect(seconds) {
+    ringSweep.snapTo(1f)
+    pulseProgress.snapTo(0f)
+    val sweepJob = launch {
+      ringSweep.animateTo(
+        targetValue = 0f,
+        animationSpec = tween(durationMillis = 960, easing = LinearEasing),
+      )
+    }
+    val pulseJob = launch {
+      pulseProgress.animateTo(
+        targetValue = 1f,
+        animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing),
+      )
+    }
+    sweepJob.join()
+    pulseJob.join()
+  }
+
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .background(
+        Brush.radialGradient(
+          colors = listOf(
+            CarbonBlack.copy(alpha = 0.60f),
+            CarbonBlack.copy(alpha = 0.28f),
+          ),
+        ),
+      )
+      .clickable(onClick = onCancel)
+      .testTag("countdown_overlay"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(
+      modifier = Modifier.size(180.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val baseRadius = size.minDimension * 0.36f
+
+        // Expanding pulse halo every second
+        val pulseP = pulseProgress.value
+        val haloRadius = baseRadius + (size.minDimension * 0.14f) * pulseP
+        val haloAlpha = (1f - pulseP) * if (isFinalSecond) 0.72f else 0.45f
+        drawCircle(
+          color = ThermalOrange.copy(alpha = haloAlpha),
+          radius = haloRadius,
+          center = center,
+          style = Stroke(width = (3.5.dp.toPx() * (1f - pulseP * 0.6f)).coerceAtLeast(1f)),
+        )
+
+        // Subtle inner backdrop disc
+        drawCircle(
+          color = CarbonBlack.copy(alpha = 0.48f),
+          radius = baseRadius,
+          center = center,
+        )
+
+        // Track ring
+        drawCircle(
+          color = Color.White.copy(alpha = 0.22f),
+          radius = baseRadius,
+          center = center,
+          style = Stroke(width = 6.dp.toPx()),
+        )
+
+        // Smooth sweeping arc for the current second
+        val arcSize = Size(baseRadius * 2f, baseRadius * 2f)
+        val topLeft = Offset(center.x - baseRadius, center.y - baseRadius)
+        drawArc(
+          color = ThermalOrange,
+          startAngle = -90f,
+          sweepAngle = 360f * ringSweep.value,
+          useCenter = false,
+          topLeft = topLeft,
+          size = arcSize,
+          style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+        )
+      }
+
+      AnimatedContent(
+        targetState = seconds,
+        transitionSpec = {
+          (
+            scaleIn(
+              initialScale = 1.55f,
+              animationSpec = spring(
+                dampingRatio = 0.52f,
+                stiffness = Spring.StiffnessMedium,
+              ),
+            ) + fadeIn(animationSpec = tween(110))
+            ) togetherWith (
+            scaleOut(
+              targetScale = 0.62f,
+              animationSpec = tween(150),
+            ) + fadeOut(animationSpec = tween(120))
+            )
+        },
+        label = "countdown_number_anim",
+      ) { displaySec ->
+        Text(
+          text = displaySec.toString(),
+          style = MaterialTheme.typography.displayLarge.copy(
+            fontSize = 72.sp,
+            fontWeight = FontWeight.Bold,
+          ),
+          color = if (displaySec == 1) ThermalOrange else Color.White,
+          textAlign = TextAlign.Center,
+          modifier = Modifier.testTag("countdown_number_text"),
+        )
+      }
+    }
+
+    Surface(
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(bottom = 16.dp),
+      color = CarbonBlack.copy(alpha = 0.72f),
+      shape = RoundedCornerShape(50),
+      border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+    ) {
+      Text(
+        text = stringResource(R.string.timer_cancel_hint),
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White.copy(alpha = 0.92f),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+      )
     }
   }
 }

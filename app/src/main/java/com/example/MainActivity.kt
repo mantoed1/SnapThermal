@@ -6,7 +6,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -35,6 +39,17 @@ class MainActivity : ComponentActivity() {
       SnapThermalTheme {
         val navController = rememberNavController()
         val viewModel: SnapThermalViewModel = viewModel()
+        val lifecycleOwner = LocalLifecycleOwner.current
+
+        DisposableEffect(lifecycleOwner, viewModel) {
+          val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+              viewModel.onAppResumed()
+            }
+          }
+          lifecycleOwner.lifecycle.addObserver(observer)
+          onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
 
         val settings by viewModel.settings.collectAsStateWithLifecycle()
         val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -56,6 +71,7 @@ class MainActivity : ComponentActivity() {
               onCycleFlash = viewModel::cycleFlashMode,
               onToggleCameraLens = viewModel::toggleCameraLens,
               onToggleAspect = viewModel::toggleCaptureAspect,
+              onCycleTimer = viewModel::cycleCaptureTimer,
               onAutoSaveOriginalChange = viewModel::setAutoSaveOriginal,
               onToggleBeautyFilter = viewModel::toggleBeautyFilter,
               onTogglePaperWidth = viewModel::togglePaperWidthQuick,
@@ -137,11 +153,14 @@ class MainActivity : ComponentActivity() {
                 viewModel.connectToDevice(device, printPhotoAfterConnect = false)
               },
               onDisconnectPrinter = viewModel::disconnectPrinter,
+              onReconnectSavedPrinter = viewModel::reconnectSavedPrinter,
+              onForgetSavedPrinter = viewModel::forgetSavedPrinter,
               onSelectPaperWidth = viewModel::setPaperWidth,
               onSelectDitheringMode = viewModel::setDitheringMode,
               onSelectPrintDensity = viewModel::setPrintDensity,
               onFeedLinesChange = viewModel::setFeedLines,
               onAutoCutChange = viewModel::setAutoCut,
+              onSelectCaptureTimer = viewModel::setCaptureTimer,
               onTestPrint = viewModel::printTestPage,
             )
           }

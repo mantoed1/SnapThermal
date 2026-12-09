@@ -39,6 +39,16 @@
     <string name="beauty_filter_active_badge">FILTER HALUS &amp; CERAH • ON</string>
     <string name="beauty_filter_preview_label">Filter Halus &amp; Putih</string>
     <string name="beauty_filter_preview_desc">Menghaluskan dan mencerahkan kulit agar cetak bersih</string>
+    <string name="section_camera">Pengaturan Kamera</string>
+    <string name="timer_setting_label">Timer Ambil Foto</string>
+    <string name="timer_setting_desc">Hitung mundur otomatis sebelum kamera memotret</string>
+    <string name="timer_off">Off</string>
+    <string name="timer_3s">3 dtk</string>
+    <string name="timer_5s">5 dtk</string>
+    <string name="timer_10s">10 dtk</string>
+    <string name="cd_timer_toggle">Ubah Timer Kamera</string>
+    <string name="cd_cancel_timer">Batalkan Timer Foto</string>
+    <string name="timer_cancel_hint">Ketuk untuk batal</string>
 
     <!-- Preview Screen -->
     <string name="retake">Ulangi</string>
@@ -74,6 +84,13 @@
     <string name="no_printers_found">Belum ada printer terdeteksi. Pastikan printer menyala dan sudah dipasangkan (pair) atau terhubung via USB OTG.</string>
     <string name="bt_permission_needed">Izin Bluetooth diperlukan untuk memindai dan terhubung ke printer termal.</string>
     <string name="grant_bt_permission">Izinkan Bluetooth</string>
+    <string name="saved_printer_label">Printer tersimpan: %1$s</string>
+    <string name="saved_printer_auto_hint">Otomatis tersambung saat aplikasi dibuka kembali</string>
+    <string name="reconnect_printer">Sambung</string>
+    <string name="forget_printer">Lupakan</string>
+    <string name="disconnect_printer">Putuskan</string>
+    <string name="printer_badge_saved">TERSIMPAN</string>
+    <string name="printer_badge_paired">PAIRED</string>
     <string name="section_paper">Ukuran Kertas</string>
     <string name="paper_58_title">58mm (Standar Mini)</string>
     <string name="paper_58_desc">Area cetak 48mm • 384 dots (203 DPI)</string>

@@ -36,6 +36,13 @@ enum class CaptureAspect(val label: String, val ratio: Float) {
   RATIO_1_1("1:1", 1f),
 }
 
+enum class CaptureTimer(val seconds: Int, val shortLabel: String) {
+  OFF(0, "Off"),
+  SEC_3(3, "3s"),
+  SEC_5(5, "5s"),
+  SEC_10(10, "10s"),
+}
+
 data class PrinterDevice(
   val id: String,
   val name: String,
@@ -54,6 +61,7 @@ data class PrinterSettings(
   val printDensity: PrintDensity = PrintDensity.MEDIUM,
   val feedLines: Int = 3,
   val autoCut: Boolean = false,
+  val captureTimer: CaptureTimer = CaptureTimer.OFF,
 )
 
 sealed interface PrinterConnectionState {

@@ -234,13 +234,25 @@ fun PrinterDeviceRow(
         tint = StatusConnected,
         modifier = Modifier.size(22.dp),
       )
+    } else if (isSelected) {
+      Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+      ) {
+        Text(
+          text = stringResource(R.string.printer_badge_saved),
+          style = MaterialTheme.typography.labelSmall,
+          color = ThermalOrange,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+      }
     } else if (device.isPaired) {
       Surface(
         shape = RoundedCornerShape(6.dp),
         color = CharcoalBorder,
       ) {
         Text(
-          text = "PAIRED",
+          text = stringResource(R.string.printer_badge_paired),
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
